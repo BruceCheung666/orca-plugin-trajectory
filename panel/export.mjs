@@ -1,7 +1,9 @@
 // @ts-check
 import { agentKey, organize, stamp } from './model.mjs'
 import { usageSummary, usageFacts } from './usage.mjs'
+import { timeSummary } from './timing.mjs'
 import { summarize } from '../shared/stats.mjs'
+import { analyzeTime } from '../shared/phases.mjs'
 import { redact } from '../shared/redact.mjs'
 
 /**
@@ -75,6 +77,7 @@ export async function collectNative(bridge, ref, details, signal) {
 export function buildExport(items, source, details, t) {
   const rows = items.map(({ record }) => record.toolCall ? { ...record, title: redact(record.title) } : record)
   const data = organize(rows, 0, null, t)
+  const analysis = analyzeTime(rows, source)
   const ordinals = new Map(rows.map((row, i) => [row.id, i + 1]))
   /** @param {string} id */
   const agentNumber = id => {
@@ -93,6 +96,7 @@ export function buildExport(items, source, details, t) {
     return {
       index: i + 1, turn: turn?.number, kind: r.kind, title: redact(r.title), state: r.state || undefined,
       timeMs: stamp(r.at) ? r.at : null, durationMs: stamp(r.duration) ? r.duration : null,
+      firstUpdateMs: r.firstUpdate, lastUpdateMs: r.lastUpdate, prompt: r.prompt,
       agent: agentNumber(agentKey(r)), parentEntry: row?.parentId ? ordinals.get(row.parentId) : undefined,
       attempt: r.attempt, background: r.background, request: r.request, step: r.step ?? undefined,
       toolCall: r.toolCall, exitCode: r.exitCode, context: r.context || undefined, usage: r.usage,
@@ -105,7 +109,7 @@ export function buildExport(items, source, details, t) {
   })
   return {
     formatVersion: 1, source: source === 'native' ? 'orca' : 'deepseek-harness-v4',
-    details, stats: summarize(rows, source), agents, entries
+    details, stats: summarize(rows, source, analysis), intervals: analysis.intervals, agents, entries
   }
 }
 
@@ -125,7 +129,16 @@ function markdown(report, language) {
     '- ' + t.totalTime + ' — ' + elapsed(stats.elapsed),
     '- ' + t.totalCalls + ' — ' + number(stats.calls),
     '- ' + t.failureRate + ' — ' + (stats.failureRate == null ? '—' : percent(stats.failureRate)),
-    '', '## ' + t.tokenAnalysis, '', tokens.note, '']
+    '', '## ' + t.timeAnalysis, '']
+  const time = timeSummary(stats.breakdown, language, report.source !== 'orca')
+  if (stats.breakdown) lines.push('- ' + time.active)
+  if (time.gap) lines.push('- ' + time.gap)
+  for (const stage of time.stages) {
+    lines.push('- ' + [stage.label, stage.duration, stage.ratio, stage.basis].filter(Boolean).join(' · '))
+  }
+  if (time.stages.length) lines.push('', t.timingNote, '', time.method, '', t.timingPriority)
+  else lines.push(t.noIntervals)
+  lines.push('', '## ' + t.tokenAnalysis, '', tokens.note, '')
   for (const [key, value] of tokens.facts) lines.push('- ' + key + ' — ' + value)
   if (tokens.partial) lines.push('', t.coverageHint)
   if (stats.tokens.rate != null) lines.push('', t.cacheFormula)

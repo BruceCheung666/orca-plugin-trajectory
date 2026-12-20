@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-Review native chats from your current workspace in the [Orca](https://github.com/stablyai/orca) sidebar. Select a red marker on the timeline to see which tool failed, what it ran, how long it took and what it returned. Follow subagents on separate tracks, inspect token and cache usage, and save a JSON or Markdown report.
+Review native chats from your current workspace in the [Orca](https://github.com/stablyai/orca) sidebar. See where time went, jump to a failed tool call and inspect its arguments and output. Follow subagents, check token and cache usage, and save a JSON or Markdown report.
 
 This Orca plugin is modeled on the Trajectory feature in [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
@@ -52,7 +52,7 @@ orca plugin uninstall brucecheung666.agent-trajectory --json
 
 Save the [sample session.v4.jsonl](examples/session.v4.jsonl) from this version of the plugin. Click **Import trajectory** in the top right of the panel and select the file. The sample shows how a test exposed a $6 shipping charge on an empty cart.
 
-1. Select **Issues** and open the failed `bash` call. Compare `Expected: 0` with `Received: 6`.
+1. Open **Stats** to compare time spent waiting, producing replies, running tools and awaiting approval. Close the report, select **Issues** and open the failed `bash` call. Compare `Expected: 0` with `Received: 6`.
 2. Select **Arguments** to check the command, `pnpm test cart.test.ts`.
 3. Close the details, select **All** and open the `bash` call in turn 2. The **Result** tab shows `8 passed`.
 
@@ -70,6 +70,18 @@ The report includes all visible entries in the selected chat since the last cont
 - The **Tool calls** count includes subcalls. Separate result messages do not add calls. **Failure rate** divides failures by successes plus failures. Running, interrupted and unconfirmed calls are excluded from the rate. A dash indicates an unavailable value.
 - **Tools by total time** lists up to ten tools by cumulative duration. Averages use only timed calls. Parallel and nested calls can add up to more than the elapsed time.
 
+### Time breakdown
+
+The six tracks show user input, model wait, assistant output, tools, approval and unclassified time. User messages and turn starts are points. A recorded question can also show how long it took to answer. Parallel calls share the tool track. Dotted lines mark collapsed gaps. Click **Gaps collapsed** to restore wall-clock spacing or **Collapse gaps** to skip them again. Only a confirmed interval between turns can collapse. The chart keeps the original timestamps, and the toggle leaves statistics and exports unchanged.
+
+**Active time** equals elapsed time minus gaps between turns. Each share uses active time. In the example, 16.7 seconds include a 1.7-second gap. Of the remaining 15 seconds, 4.14 went to estimated model wait, 3.1 to assistant output, 5.75 to tools, 0.68 to approval and 1.33 remained unclassified. The tool ranking includes the approval in the original call duration.
+
+- **Recorded** intervals come from tool durations, explicit prompt and decision times or timed text chunks in a DeepSeek Harness stream. The breakdown counts each millisecond once, giving recorded prompts priority over tools and output, followed by estimates.
+- **Estimated** intervals carry `≈`. In native chats, wait runs from the turn start or the previous completion to the next reply or tool call. Assistant output uses the first and last journal updates. A tool with a recorded duration ends at its last update when available. An update window can estimate a missing duration. An automatic decision needs one matching call in the same turn. Explicit zero durations stay zero.
+- **Unclassified** time lacks enough evidence. Wait may include processing, scheduling and network delays. When an imported request has no text timestamps, its estimated wait can include the entire reply. These logs cannot isolate model thinking or time to first token.
+
+![The six tracks skip a gap between turns. The report separates recorded and estimated time.](assets/timing.webp)
+
 ### Tokens and cache
 
 The sample's four requests used 10,253 tokens. They read 6,300 of 10,000 prompt tokens from cache, a **63% cache hit rate**. The denominator includes uncached input, cache reads and cache writes. Only requests with both a known read count and a known, nonzero prompt size contribute to the rate.
@@ -84,7 +96,7 @@ The sample's four requests used 10,253 tokens. They read 6,300 of 10,000 prompt 
 | To see | What to do |
 | --- | --- |
 | Another chat | Use the dropdown to choose a recent chat in the focused workspace. The default is the most recently active chat, which may differ from the current tab. |
-| When a step ran | Hover over a marker to see the time. Click to jump to its entry. The first three tracks cover input and status, assistant messages, and tools and file changes. |
+| When a step ran | Hover over a bar for its time and source. Click to open the entry. With the chart focused, use the arrow keys and Enter. |
 | A long sequence | Click a turn heading to collapse it or the arrow beside a call to hide linked subcalls. Click the duration at the right of a heading for turn details. |
 | Failed, interrupted or unconfirmed entries | Select **Issues**. The timeline keeps its full time scale. |
 | A command or call ID | Press `/` to search loaded names, previews, statuses and call IDs. With details open, use `↑` and `↓` to move between entries or `Esc` to close. |
@@ -110,6 +122,8 @@ Four agents fit on each page. The time scale stays fixed as you page through tra
 Click **Export trajectory** in the upper right. Choose **JSON** for structured data or **Markdown** for a readable report. The export covers the same entries as **Stats**, including unloaded pages. **Filters, search and collapsed turns do not restrict the export.**
 
 The default report includes statistics, timings, relationships and masked previews of up to 180 characters each. Enable **Include message text, arguments and results** to add the available details within the panel’s display limits. Reports use numbered references in place of internal IDs. The JSON report is for analysis and cannot be imported as a session.
+
+Both formats include the time breakdown. JSON keeps the original `timeMs` and `durationMs`, adds available `firstUpdateMs` and `lastUpdateMs`, and lists non-overlapping `intervals` with their phase and basis. In `stats.breakdown`, stage shares use active time and the idle share uses elapsed time.
 
 Preview the first 2,000 characters, then click **Save as…** to choose a local file. If the chat changes while pages load, retry when it is idle. Native data collected for an export and the final file are each limited to 64 MiB. Try turning off details for a large chat.
 
@@ -151,7 +165,7 @@ orca plugin check . --json
 Run `node --test tests/*.test.mjs` for the journal, locale, import, subagent, usage, statistics, export and masking tests. To check the HTML panel, run `orca plugin dev load . --json`, try the example above and finish with `orca plugin dev unload . --json`.
 
 - [Workspace and requests](src/worker.mjs) · [Read-only queries](src/journal.mjs) · [Native events](src/project.mjs)
-- [Grouping and timeline](panel/model.mjs) · [Offline import](panel/import.mjs) · [Panel interactions](panel/app.mjs)
+- [Grouping and timeline](panel/model.mjs) · [Time analysis](shared/phases.mjs) · [Chart rendering](panel/plot.mjs) · [Offline import](panel/import.mjs) · [Panel interactions](panel/app.mjs)
 - [Locale selection and translations](locales/index.mjs) · [UI labels and formatters](panel/i18n.mjs)
 - [Session statistics](shared/stats.mjs) · [Token accounting](shared/usage.mjs) · [Credential masking](shared/redact.mjs)
 - [Report formats](panel/export.mjs) · [Export dialog](panel/export-dialog.mjs)

@@ -1,10 +1,12 @@
 import { icon, icons } from './icons.mjs'
-import { bad, organize, selectRows, chart, agentKey, chartPage, pageOf } from './model.mjs'
+import { bad, organize, selectRows, chart, agentKey, chartPage, pageOf, phases } from './model.mjs'
 import { ImportError, MAX_BYTES, parseDSH } from './import.mjs'
 import { presentation, translateDocument } from './i18n.mjs'
 import { MASK, redact } from '../shared/redact.mjs'
 import { summarize } from '../shared/stats.mjs'
 import { usageSummary, usageFacts } from './usage.mjs'
+import { phaseLabels, timeSummary } from './timing.mjs'
+import { drawPlot, hitTest, laneHeight } from './plot.mjs'
 import { exportDialog } from './export-dialog.mjs'
 
 const hostLanguage = () => window.orca ? window.orca.locale : navigator.language
@@ -14,9 +16,10 @@ let { t } = language
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(e => [e.id, e]))
 const exporter = exportDialog(ui, toast)
-let axis = chart([])
+let axis = chart([]), plottedRows, plottedFold
+const estimates = new Map()
 const s = {
-  agent: '', trackPage: 0,
+  agent: '', trackPage: 0, foldGaps: true,
   rows: [], sessions: [], scope: '', session: '', epoch: '', version: '', before: null,
   earlier: 0, previous: null, imported: null, query: '', filter: 'all', folded: new Set(),
   hidden: new Set(), active: null, detail: null, part: 'output', wrap: true, follow: true,
@@ -93,12 +96,22 @@ function setListHeight() {
   ui.older.textContent = s.olderBusy ? t.loading : t.older
 }
 function rebuild(tail = false) {
-  data = organize(s.rows, s.earlier, s.previous, t)
+  // A filter changes the visible markers, never the clock or the source rows.
+  if (s.rows !== plottedRows || s.foldGaps !== plottedFold) {
+    data = organize(s.rows, s.earlier, s.previous, t)
+    axis = chart(data.events, s.rows, data.tracks, s.foldGaps, s.previous)
+    plottedRows = s.rows
+    plottedFold = s.foldGaps
+    estimates.clear()
+    for (const point of axis.points) {
+      if (point.basis === 'estimated' && point.phase !== 'wait') estimates.set(point.id, point)
+    }
+  }
   const focused = data.tracks.get(s.agent)
   if (focused) s.trackPage = pageOf(focused)
   else s.agent = ''
   view = selectRows(data, s.query, s.filter, s.folded, s.hidden, t, s.agent)
-  axis = chart(data.events, s.rows, data.tracks)
+  keyboardPoint = null
   if (s.active && !view.list.some(item => (item.row ?? item.group?.head)?.id === s.active)) closeDetail()
   else if (s.active) rebuildDetailButtons()
   setListHeight()
@@ -144,6 +157,47 @@ function renderStats() {
   ui.counts.title = t.loadedStats
   ui.span.textContent = axis.timed ? language.elapsed(axis.end - axis.start) : t.entries(data.events.length)
   ui.span.title = axis.timed ? t.timeSpan : t.byOrder
+  ui.gapBar.hidden = !axis.timed || !axis.breakdown?.idleMs || !axis.breakdown?.activeMs
+  ui.gapToggle.setAttribute('aria-pressed', String(axis.folded))
+  ui.gapLabel.textContent = axis.folded ? t.gapsFolded : t.foldGaps
+  ui.idleTime.textContent = ui.gapBar.hidden ? '' : language.elapsed(axis.breakdown.idleMs)
+  ui.activeTime.textContent = ui.gapBar.hidden ? '' : t.activeTime + ' ' + language.elapsed(axis.breakdown.activeMs)
+  ui.gapToggle.setAttribute('aria-label', ui.gapLabel.textContent + ' ' + ui.idleTime.textContent)
+  const names = phaseLabels(t)
+  for (const [i, phase] of phases.entries()) {
+    const stage = axis.breakdown?.stages[i]
+    const estimated = axis.timed && stage?.estimatedMs > 0 && stage.estimatedMs === stage.durationMs
+    const label = ui.labels.children[i]
+    const text = names[phase] + (estimated ? ' ≈' : '')
+    if (label.textContent !== text) label.textContent = text
+    label.title = estimated ? names[phase] + ' · ' + t.estimatedTime : names[phase]
+  }
+}
+ui.gapToggle.onclick = () => {
+  s.foldGaps = !s.foldGaps
+  rebuild()
+}
+
+function renderTimeReport(breakdown) {
+  const { active, gap, stages, method } = timeSummary(breakdown, language, Boolean(s.imported))
+  ui.activeTotal.textContent = breakdown ? active : ''
+  ui.idleTotal.textContent = gap
+  ui.phaseBar.hidden = ui.explanation.hidden = !stages.length
+  ui.timeNote.textContent = stages.length ? t.timingNote : t.noIntervals
+  ui.timeMethod.textContent = method
+  ui.phaseBar.replaceChildren()
+  ui.phaseRows.replaceChildren()
+  for (const stage of stages) {
+    const color = 'phase-' + stage.phase
+    const segment = el('span', color)
+    segment.style.flexGrow = String(stage.share)
+    ui.phaseBar.append(segment)
+    const row = el('li', color)
+    const name = el('span', 'phaseTitle', stage.label)
+    if (stage.basis) name.append(el('span', 'basis', stage.basis))
+    row.append(name, el('span', 'phaseValue', stage.duration), el('span', 'phaseRatio', stage.ratio))
+    ui.phaseRows.append(row)
+  }
 }
 
 function renderReport(stats) {
@@ -157,6 +211,7 @@ function renderReport(stats) {
   ui.outcomes.hidden = calls === 0
   ui.outcomes.textContent = settled ? t.outcomes(number(settled - failed), number(failed)) : t.noOutcomes
   if (settled && calls > settled) ui.outcomes.append(' · ' + t.excluded(number(calls - settled)))
+  renderTimeReport(stats.breakdown)
   const report = usageSummary(stats.tokens, language)
   ui.usageNote.textContent = report.note
   ui.usageFacts.replaceChildren()
@@ -193,6 +248,10 @@ function closeReport() {
   for (const field of [ui.reportStatus, ui.elapsed, ui.callCount, ui.failureRate, ui.outcomes, ui.usageNote, ui.rankCount, ui.rankNote]) field.textContent = ''
   ui.ranking.replaceChildren()
   ui.usageFacts.replaceChildren()
+  ui.phaseBar.replaceChildren()
+  ui.phaseRows.replaceChildren()
+  ui.activeTotal.textContent = ui.idleTotal.textContent = ''
+  ui.explanation.open = false
 }
 
 async function openReport() {
@@ -280,7 +339,16 @@ function renderWindow() {
       first.append(el('span', 'label cut', r.title))
       if (r.state && (r.state !== 'done' || r.kind === 'tool')) first.append(el('span', 'flag ' + r.state, t[r.state]))
       if (r.request) first.append(el('span', 'tag', '#' + r.request))
-      first.append(el('span', 'metric duration', r.state === 'running' ? '…' : language.elapsed(r.duration)))
+      const estimate = r.duration == null && r.state !== 'running' && estimates.get(r.id)
+      const duration = estimate ? '≈' + language.elapsed(estimate.duration) :
+        r.state === 'running' ? '…' : language.elapsed(r.duration)
+      const metric = el('span', 'metric duration', duration)
+      if (estimate) {
+        const hint = phaseLabels(t)[estimate.phase] + ' · ' + t.estimatedTime + ' ' + language.elapsed(estimate.duration)
+        metric.title = hint
+        labelButton(b, label + ' · ' + hint)
+      }
+      first.append(metric)
       const second = el('span', 'bar')
       if (r.child) second.append(el('span', 'tag', role))
       second.append(el('span', 'preview cut', r.preview || (r.kind === 'tool' ? t.showTool : t.showDetails)), el('span', 'metric', language.time(r.at)))
@@ -362,6 +430,7 @@ function renderTracks(page) {
   for (const b of old.slice(page.visible.length)) b.remove()
 }
 
+let keyboardPoint = null
 function renderChart() {
   ui.tip.hidden = true
   if (ui.overview.hidden) return
@@ -369,43 +438,14 @@ function renderChart() {
   const page = chartPage(axis.points, data.tracks, s.trackPage, matches)
   s.trackPage = page.current
   renderTracks(page)
-  const canvas = ui.axis, width = canvas.clientWidth, height = (3 + page.visible.length) * 18
-  if (!width) return
-  canvas.style.height = height + 'px'
-  const scale = devicePixelRatio || 1
-  canvas.width = Math.round(width * scale)
-  canvas.height = height * scale
-  const ctx = canvas.getContext('2d')
-  ctx.scale(scale, scale)
-  const style = getComputedStyle(document.documentElement)
-  const colors = { lane0: style.getPropertyValue('--user'), lane1: style.getPropertyValue('--bot'),
-    lane2: style.getPropertyValue('--tool'), bad: style.getPropertyValue('--bad'), live: style.getPropertyValue('--live') }
-  for (let n = 0; n < 4; n++) colors['agent' + n] = style.getPropertyValue('--agent' + n)
-  ctx.strokeStyle = style.getPropertyValue('--rule')
-  ctx.lineWidth = 1
-  for (let n = 0; n <= 4; n++) {
-    const x = Math.round(2 + (width - 4) * n / 4) + .5
-    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke()
-  }
+  const width = ui.axis.clientWidth
   plot = { points: page.markers, width }
-  for (const p of plot.points) {
-    const x = 2 + p.x * (width - 5), y = p.lane * 18 + 5
-    ctx.fillStyle = colors[p.color]
-    ctx.globalAlpha = p.id === s.active ? 1 : p.run ? .45 : .8
-    ctx.beginPath()
-    ctx.roundRect(Math.min(x, width - 3), y + (p.run ? 1 : 0), Math.max(2, Math.min(p.w * (width - 5), width - x)), p.run ? 6 : 8, 2)
-    ctx.fill()
-    if (p.id === s.active) {
-      ctx.globalAlpha = 1
-      ctx.strokeStyle = style.getPropertyValue('--fg')
-      ctx.stroke()
-    }
-  }
-  ctx.globalAlpha = 1
+  if (!width) return
+  drawPlot(ui.axis, axis, page, s.active, keyboardPoint)
   const labels = ui.scale.children
   if (axis.timed) {
     labels[0].textContent = language.time(axis.start)
-    labels[1].textContent = width > 215 ? language.time((axis.start + axis.end) / 2) : ''
+    labels[1].textContent = width > 215 ? language.time(axis.middle) : ''
     labels[2].textContent = language.time(axis.end)
   } else {
     labels[0].textContent = t.order
@@ -415,27 +455,79 @@ function renderChart() {
 }
 function nearest(event) {
   const box = ui.axis.getBoundingClientRect()
-  const x = event.clientX - box.x, y = Math.floor((event.clientY - box.y) / 18)
-  const lane = plot.points.filter(p => p.lane === y)
-  const distance = p => {
-    const left = 2 + p.x * (plot.width - 5)
-    return Math.max(0, left - x, x - left - Math.max(2, p.w * (plot.width - 5)))
+  return hitTest(plot.points, plot.width, event.clientX - box.x, event.clientY - box.y)
+}
+function showTip(text, x, y) {
+  ui.tip.textContent = text
+  ui.tip.hidden = false
+  ui.tip.style.left = Math.max(8, Math.min(x - 30, innerWidth - ui.tip.offsetWidth - 8)) + 'px'
+  ui.tip.style.top = Math.max(8, Math.min(y + 14, innerHeight - ui.tip.offsetHeight - 8)) + 'px'
+}
+function pointTip(p, x, y) {
+  const r = data.lookup.get(p.id)
+  const track = r && data.tracks.get(agentKey(r))
+  const name = phaseLabels(t)[p.phase]
+  const title = [track?.name, name, r?.title !== name && r?.title, r && t[r.state]].filter(Boolean)
+  const info = [language.precise(p.at)]
+  if (p.duration > 0) {
+    info.push(language.elapsed(p.duration))
+    if (p.basis !== 'unknown') info.push(p.basis === 'estimated' ? t.estimatedTime : t.recordedTime)
   }
-  // A child tool can overlap the agent's whole run. Prefer its more precise marker.
-  return lane.sort((a, b) => distance(a) - distance(b) || a.w - b.w)[0]
+  if (!p.id) title.push(t.unknownTime)
+  showTip(title.join(' · ') + '\n' + info.join(' · '), x, y)
 }
 ui.axis.onpointermove = e => {
-  const p = nearest(e), r = p && data.lookup.get(p.id)
-  if (!r) { ui.tip.hidden = true; return }
-  const track = data.tracks.get(agentKey(r))
-  const prefix = track ? track.name + ' · ' : ''
-  ui.tip.textContent = prefix + r.title + ' · ' + (t[r.state] || t.entry) + '\n' + language.time(r.at) + (r.duration != null ? ' · ' + language.elapsed(r.duration) : '')
-  ui.tip.hidden = false
-  ui.tip.style.left = Math.max(8, Math.min(e.clientX - 30, innerWidth - ui.tip.offsetWidth - 8)) + 'px'
-  ui.tip.style.top = Math.min(e.clientY + 14, innerHeight - ui.tip.offsetHeight - 8) + 'px'
+  if (e.pointerType === 'touch') return
+  const p = nearest(e)
+  if (p) return pointTip(p, e.clientX, e.clientY)
+  const x = e.clientX - ui.axis.getBoundingClientRect().x - 2
+  const gap = axis.breaks.find(g => x >= g.x * (plot.width - 5) - 2 && x <= (g.x + g.w) * (plot.width - 5) + 2)
+  if (gap) {
+    showTip(t.gapTime + ' · ' + language.elapsed(gap.endMs - gap.startMs) + '\n' +
+      language.time(gap.startMs) + ' – ' + language.time(gap.endMs), e.clientX, e.clientY)
+  } else ui.tip.hidden = true
 }
 ui.axis.onpointerleave = () => { ui.tip.hidden = true }
-ui.axis.onclick = e => { const p = nearest(e); if (p) { jump(p.id); void select(p.id) } }
+async function openPoint(p) {
+  if (!p.id) return openReport()
+  jump(p.id)
+  await select(p.id)
+  if (s.detail?.record.id === p.id && (p.phase === 'wait' || p.phase === 'approval')) {
+    s.part = 'timing'
+    renderDetail()
+  }
+}
+ui.axis.onclick = e => {
+  const p = nearest(e)
+  if (p) void openPoint(p)
+}
+ui.axis.onblur = () => {
+  if (keyboardPoint) { keyboardPoint = null; renderChart() }
+}
+ui.axis.onkeydown = event => {
+  if (event.key === 'Escape' && keyboardPoint) {
+    event.stopPropagation()
+    keyboardPoint = null
+    renderChart()
+    return
+  }
+  if (event.key === 'Enter' && keyboardPoint) {
+    event.preventDefault()
+    void openPoint(keyboardPoint)
+    return
+  }
+  if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
+  event.preventDefault()
+  event.stopPropagation()
+  const points = plot.points.filter(p => p.id).sort((a, b) => a.x - b.x || a.lane - b.lane)
+  if (!points.length) return
+  const index = points.findIndex(p => p.id === keyboardPoint?.id && p.phase === keyboardPoint.phase)
+  const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1
+  const p = keyboardPoint = points[((index === -1 && step < 0 ? 0 : index) + step + points.length) % points.length]
+  renderChart()
+  const rect = ui.axis.getBoundingClientRect()
+  pointTip(p, rect.left + p.x * rect.width, rect.top + (p.lane + .5) * laneHeight)
+}
 
 function sessions(snapshot) {
   ui.sessionBar.hidden = !snapshot.sessions.length
@@ -709,6 +801,13 @@ function renderDetail() {
       [t.recordedAt, language.when(r.at)], [t.duration, language.elapsed(r.duration)], [t.status, t[r.state] || t.notRecorded],
       [t.sequence, r.seq ?? t.notRecorded]
     ]
+    if (r.firstUpdate != null) facts.push([t.firstUpdate, language.precise(r.firstUpdate)])
+    if (r.lastUpdate != null) facts.push([t.lastUpdate, language.precise(r.lastUpdate)])
+    for (const p of axis.points) {
+      if (p.id !== r.id || !p.duration || (p.basis !== 'estimated' && p.phase !== 'output')) continue
+      const basis = p.basis === 'estimated' ? t.estimatedTime : t.recordedTime
+      facts.push([phaseLabels(t)[p.phase] + ' · ' + basis, language.elapsed(p.duration)])
+    }
     if (r.step != null) facts.push([t.step, r.step])
     if (r.request != null) facts.push([t.request, r.request])
     if (r.rev != null) facts.push([t.revision, r.rev])

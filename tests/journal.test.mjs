@@ -39,7 +39,7 @@ function fixture(t) {
   const item = db.prepare('INSERT INTO journal_items VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
   function put(id, seq, body, opts = {}) {
     item.run(opts.session ?? 's', opts.epoch ?? 'a', id, seq, opts.index ?? 0, opts.ordinal ?? seq,
-      1, opts.hidden ?? 0, opts.root ?? 1, opts.turn ?? null, body.state ?? null, opts.clear ?? 0,
+      opts.revision ?? 1, opts.hidden ?? 0, opts.root ?? 1, opts.turn ?? null, body.state ?? null, opts.clear ?? 0,
       body.kind, body.role ?? null, JSON.stringify({observedAt:seq * 100, itemId:id, ...opts.linkage, body}), opts.blob ?? null)
   }
   const user = { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }
@@ -49,6 +49,16 @@ function fixture(t) {
   const report = (input = {}) => readJournal(file, here, {session:'s',epoch:'a',cleared:0,...input},'stats')
   const detail = (id, rest = {}) => readJournal(file, here, {session:'s',epoch:'a',id,...rest},'detail')
   return { chat, put, file, db, here, user, snap, detail, report }
+}
+
+function revisions(db) {
+  db.exec(`CREATE TABLE journal_events(session_id, epoch, sequence, saved_at, changes_json,
+    PRIMARY KEY(session_id,epoch,sequence))`)
+  const append = db.prepare('INSERT INTO journal_events VALUES(?,?,?,?,?)')
+  return (seq, at, id, origin, revision, epoch = 'a', session = 's') => {
+    const changes = { items: [{ itemId: id, sequence: origin, revision }], ignored: 'never-copy-this-field' }
+    append.run(session, epoch, seq, at, JSON.stringify(changes))
+  }
 }
 
 test('工作进程只读宿主提供的本地日志，焦点改变时丢弃已读取的结果', async t => {
@@ -448,5 +458,95 @@ test('Large entries preserve timing and outcomes across a summary, a detailed ex
     assert.equal(result.entries[0].turn, 1)
     assert.equal(result.entries[2].durationMs, 595)
     assert.equal(result.entries[3].durationMs, 410)
+  }
+})
+
+test('Native save windows are shared by a snapshot, details, statistics and both exports', async t => {
+  const { put, snap, report, detail, here, file, db } = fixture(t)
+  const save = revisions(db)
+  put('head', 2, { kind: 'turn', state: 'completed', userItemId: 'u', durationMs: 1000 })
+  put('reply', 3, { kind: 'message', role: 'assistant', blocks: [] }, { turn:'head', revision:3 })
+  put('call', 6, { kind:'tool-call', name:'check', durationMs: 120, state:'completed' }, { turn:'head', revision:2 })
+  put('ok', 7, { kind:'status', text:'Automatic approval review approved (risk: low)', pad:'x'.repeat(135000) }, { turn:'head' })
+  save(3, 320, 'reply', 3, 1)
+  save(4, 340, 'reply', 3, 2)
+  save(5, 430, 'reply', 3, 3)
+  save(6, 603, 'call', 6, 1)
+  save(9, 850, 'call', 6, 2)
+  const original = readFileSync(file)
+  const { rows } = await snap()
+  const { stats } = await report()
+  assert.equal(rows[2].firstUpdate, 320)
+  assert.equal(rows[2].lastUpdate, 430)
+  assert.equal(rows[2].duration, null)
+  assert.equal(rows[4].prompt, 'automatic')
+  assert.equal((await detail('call')).record.lastUpdate, 850)
+  assert.deepEqual(stats, summarize(rows))
+  assert.deepEqual(stats.breakdown, chart(organize(rows).events, rows).breakdown)
+  assert.deepEqual(stats.breakdown.stages.map(s => s.durationMs), [0, 293, 110, 120, 97, 480])
+  for (const details of [true,false]) {
+    const page = await readJournal(file, here, { session:'s',epoch:'a',cleared:0,details }, 'export')
+    const result = buildExport(page.entries, 'native', details, en)
+    assert.deepEqual(stats, result.stats)
+    assert.equal(result.entries[2].firstUpdateMs, 320)
+    assert.equal(result.entries[2].lastUpdateMs, 430)
+    assert.equal(result.entries[3].durationMs, 120)
+    assert.equal(result.entries[4].prompt, 'automatic')
+    assert.equal(result.intervals.find(i => i.phase === 'tools').startMs, 730)
+    assert.ok(!JSON.stringify(result).includes('never-copy-this-field'))
+  }
+  assert.deepEqual(readFileSync(file), original)
+})
+
+test('Missing event tables, removed revisions, malformed events and unrelated generations cannot create output time', async t => {
+  const { put, snap, report, db } = fixture(t)
+  put('head',2,{kind:'turn',state:'completed',durationMs:900})
+  put('a',3,{kind:'message',role:'assistant'},{turn:'head',revision:2})
+  const baseline = (await snap()).rows
+  db.exec('CREATE TABLE journal_events(sequence, saved_at)')
+  assert.deepEqual((await snap()).rows, baseline)
+  db.exec('DROP TABLE journal_events')
+  const save = revisions(db)
+  save(3, 315, 'a', 3, 1)
+  save(4, 480, 'a', 3, 2, 'earlier')
+  save(5, 590, 'a', 3, 2, 'a', 'elsewhere')
+  save(6, 610, 'a', 2, 2)
+  save(7, 280, 'a', 3, 2)
+  save(8, 700, 'a', 3, 3)
+  save(340, 1500, 'a', 3, 2)
+  db.exec(`INSERT INTO journal_events VALUES ('s','a',9,900,'{'), ('s','a',10,950,'{"items":[null,1,"test"]}')`)
+  assert.deepEqual((await snap()).rows, baseline)
+  db.exec(`DELETE FROM journal_events WHERE sequence=3 OR sequence=7`)
+  save(11, 1050, 'a', 3, 2)
+  assert.deepEqual((await snap()).rows, baseline)
+  assert.deepEqual((await report()).stats, summarize(baseline))
+})
+
+test('A call, its review and the following response may straddle both export and timeline pages', async t => {
+  const { put, db, snap, report, file, here } = fixture(t)
+  const save = revisions(db)
+  put('head', 2, { kind:'turn',state:'completed',userItemId:'u',durationMs:28000 })
+  for (let i = 3; i < 250; i++) put('entry' + i, i, {kind:'status',text:'event'}, { turn:'head' })
+  put('slow', 250, { kind:'tool-call', state:'completed', name:'bash', durationMs:450 }, {turn:'head',revision:2})
+  put('decision', 251, { kind:'status', text:'Automatic approval review approved' }, {turn:'head'})
+  put('answer', 258, {kind:'message',role:'assistant'}, {turn:'head',revision:2})
+  save(250, 25010, 'slow', 250, 1)
+  save(256, 25600, 'slow', 250, 2)
+  save(258, 25820, 'answer', 258, 1)
+  save(259, 25900, 'answer', 258, 2)
+  const { stats } = await report()
+  assert.equal(stats.breakdown.stages.find(s => s.phase === 'approval').durationMs, 90)
+  const page = await snap()
+  const earlier = await snap({ session:'s', epoch:'a',cleared:0,before:page.before })
+  assert.ok(earlier.before)
+  assert.equal(page.rows.find(r => r.id === 'slow').lastUpdate, 25600)
+  const ref = {session:'s',epoch:'a',cleared:0}
+  for (const details of [false,true]) {
+    const bridge = { request: async (name, input) => ({ ok:true, ...await readJournal(file, here, input, name) }) }
+    const items = await collectNative(bridge, ref, details, new AbortController().signal)
+    assert.equal(items.length, 252)
+    assert.equal(items[249].record.lastUpdate, 25600)
+    assert.equal(items[250].record.prompt, 'automatic')
+    assert.deepEqual(buildExport(items, 'native', details, en).stats, stats)
   }
 })

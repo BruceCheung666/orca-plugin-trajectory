@@ -28,12 +28,34 @@ function attemptUsage(data) {
   }
 }
 
+// A packed text run stores a first timestamp followed by adjacent deltas.
+// Only visible text provides evidence of assistant output.
+function textWindow(stream, start, end) {
+  if (!Array.isArray(stream) || start == null || end == null) return
+  let first, last
+  for (const part of stream) {
+    if (part?.type !== 'text-chunks') continue
+    const { dt, time0, texts } = part
+    if (number(time0) == null || time0 < (last ?? start) || !Array.isArray(dt) ||
+      !Array.isArray(texts) || texts.length !== dt.length + 1 || texts.some(text => typeof text !== 'string')) return
+    first ??= time0
+    last = time0
+    for (const delta of dt) {
+      if (number(delta) == null) return
+      last += delta
+    }
+    if (last > end) return
+  }
+  if (first != null) return { firstUpdate: first, lastUpdate: last }
+}
+
 /** Only parser errors have messages intended for display in the panel. */
 export class ImportError extends Error {}
 
 export function parseDSH(text, t = en) {
   if (typeof text !== 'string' || text.length > MAX_BYTES) throw new ImportError(t.tooLarge)
   const rows = [], details = new Map(), calls = new Map(), requests = new Map()
+  const approvals = new Map()
   const lines = text.trim().split(/\r?\n/)
   if (lines.length > 40000) throw new ImportError(t.tooManyLines)
   let turn = null, step = null, model = '', title = '', total = 0, omitted = 0
@@ -76,6 +98,7 @@ export function parseDSH(text, t = en) {
       case 'session/title': title = short(d.title); break
       case 'request/header': model = short(d.header?.config?.model); break
       case 'turn/start':
+        approvals.clear()
         step = null
         turn = add('turn', t.turn, { number: number(d.turn), state: 'running' })
         turn.turn = turn.id
@@ -95,11 +118,40 @@ export function parseDSH(text, t = en) {
           for (const r of requests.values()) {
             if (r.turn === turn.id) settleMissing(r, turn.state === 'interrupted' ? 'interrupted' : 'failed')
           }
+          for (const pending of approvals.values()) {
+            if (pending) pending.state = turn.state === 'interrupted' ? 'interrupted' : 'unknown'
+          }
         }
         turn = null
         step = null
         calls.clear()
         requests.clear()
+        approvals.clear()
+        break
+      }
+      case 'approval/asked': {
+        const id = str(d.id)
+        if (!turn || !id) { omitted++; break }
+        const request = add('prompt', t.approval, {
+          prompt: 'approval', state: 'running', parent: redact(str(d.callId)),
+          preview: short(d.toolName) || t.approval
+        }, { input: [str(d.toolName), str(d.reason)].filter(Boolean).join('\n') })
+        if (approvals.has(id)) {
+          const previous = approvals.get(id)
+          if (previous) previous.state = 'unknown'
+          request.state = 'unknown'
+          approvals.set(id, null)
+        } else approvals.set(id, request)
+        break
+      }
+      case 'approval/decided': {
+        const id = str(d.id), request = approvals.get(id)
+        if (!request) { omitted++; break }
+        approvals.delete(id)
+        request.duration = duration(request.at, at)
+        request.state = d.outcome === 'allowed-once' ? 'done' : d.outcome === 'cancelled' ? 'interrupted' :
+          ['rejected', 'unavailable'].includes(d.outcome) ? 'failed' : 'unknown'
+        details.get(request.id).output = t[request.state]
         break
       }
       case 'llm/retry':
@@ -129,6 +181,7 @@ export function parseDSH(text, t = en) {
         if (attempt) state = 'unknown'
         add('assistant', attempt ? t.request : t.assistant, {
           request: req?.request ?? ++total, at: req?.at ?? at, duration: duration(req?.at, at),
+          ...(!attempt && textWindow(d.stream, req?.at, at)),
           state, usage: attemptUsage(d), preview: answer || t.noText
         }, { output: answer })
         break

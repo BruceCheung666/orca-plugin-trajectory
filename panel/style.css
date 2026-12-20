@@ -10,6 +10,9 @@
   --user: #247399;
   --bot: #7a52ca;
   --tool: #0b8875;
+  --wait: #5267ce;
+  --other: #727b8d;
+  --approval: #b17110;
   --bad: #c4414e;
   --live: #af6810;
   --accent: #5266cb;
@@ -34,6 +37,9 @@
   --user: #76bfe6;
   --bot: #be9ef8;
   --tool: #51c6ae;
+  --wait: #899ffe;
+  --other: #bac2d3;
+  --approval: #f1b34a;
   --bad: #ff8892;
   --live: #f3b667;
   --accent: #9baeff;
@@ -42,6 +48,7 @@
   --agent2: #adde79;
   --agent3: #72d5de;
 }
+:root { --input: var(--user); --output: var(--bot); --tools: var(--tool) }
 body { display: flex; flex-direction: column; height: 100dvh; margin: 0; overflow: hidden; user-select: none }
 button, input, select { font: inherit; color: inherit; min-width: 0 }
 button, select { cursor: pointer }
@@ -111,6 +118,24 @@ dialog p { margin: 0; overflow-wrap: anywhere }
 .timeFill { height: 100%; background: var(--tool); border-radius: inherit }
 .rankInfo { display: flex; flex-wrap: wrap; gap: 2px 12px }
 #report #rankNote { margin: 12px 0 4px }
+.phase-input { --phase: var(--input) }
+.phase-wait { --phase: var(--wait) }
+.phase-output { --phase: var(--output) }
+.phase-tools { --phase: var(--tools) }
+.phase-approval { --phase: var(--approval) }
+.phase-other { --phase: var(--other) }
+#timeReport .rankHeader { flex-wrap: wrap }
+#idleTotal:not(:empty), #explanation, #explanation p { margin-top: 5px }
+#phaseBar { display: flex; height: 8px; border-radius: 3px; margin: 10px 0 7px; overflow: hidden; gap: 1px }
+#phaseBar span { background: var(--phase) }
+#phaseRows { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 5px 12px; list-style: none; padding: 0; margin: 0 0 8px }
+#phaseRows li { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: baseline; color: var(--fg) }
+.phaseTitle { position: relative; padding-left: 12px; overflow-wrap: anywhere }
+.phaseTitle::before { content: ''; width: 6px; height: 6px; position: absolute; left: 0; top: .48em; border-radius: 2px; background: var(--phase) }
+.basis { color: var(--sub); padding-left: 6px; font-size: 10.5px }
+.phaseValue, .phaseRatio { text-align: right }
+.phaseRatio { color: var(--sub) }
+#explanation summary { color: var(--accent); cursor: pointer; padding-block: 2px }
 .live { font-size: 11px; font-weight: 500; color: var(--tool); padding: 2px 5px }
 .live i, .flag::before { display: inline-block; border-radius: 50%; background: currentColor; width: 6px; height: 6px }
 .live.paused { color: var(--live) }
@@ -142,16 +167,20 @@ option { color: var(--fg); background: var(--bg) }
 #tracks { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 8px; margin-right: 2px }
 #labels { display: grid; grid-auto-rows: 18px; color: var(--sub); font-size: 10.5px; line-height: 18px }
 #labels span, .agentLane { display: flex; align-items: center; gap: 4px }
-#labels span::before, .agentLane::before { content: ''; width: 3px; height: 9px; border-radius: 2px; background: var(--user) }
-#labels span:nth-child(2)::before { background: var(--bot) }
-#labels span:nth-child(3)::before { background: var(--tool) }
+#labels span::before, .agentLane::before { content: ''; width: 3px; height: 9px; border-radius: 2px; background: var(--phase) }
 #labels .agentLane { justify-content: flex-start; min-height: 18px; padding: 0 4px 0 0; font-size: inherit; font-weight: 500 }
 .agentLane::before { background: var(--track) }
 #trackPager { gap: 6px; margin-top: 3px; color: var(--sub); font-size: 10.5px; font-variant-numeric: tabular-nums }
 #trackPager span:first-child { flex: 1 }
 #trackPager button { min-height: 21px; padding: 2px }
 #prevTracks svg { transform: rotate(180deg) }
-#axis { display: block; width: 100%; height: 54px; cursor: crosshair; touch-action: manipulation }
+#axis { display: block; width: 100%; height: 108px; cursor: crosshair; touch-action: manipulation }
+#gapBar { justify-content: space-between; flex-wrap: wrap; font-size: 10.5px; color: var(--sub); margin-top: 3px; font-variant-numeric: tabular-nums }
+#gapToggle { gap: 5px; padding-inline: 5px }
+#gapToggle[aria-pressed] { font-weight: 500 }
+#gapToggle::before { content: ''; width: 5px; height: 10px; border-inline: 1.5px dashed currentColor; transform: skew(-15deg) }
+#gapToggle[aria-pressed=false] { box-shadow: inset 0 0 0 1px var(--line) }
+#activeTime { margin-left: auto }
 #scale { display: flex; flex-wrap: wrap; justify-content: space-between; font: 10px/16px var(--mono); color: var(--sub) }
 #tip, #toast {
   position: fixed; z-index: 5; pointer-events: none; color: var(--bg); background: var(--fg); font-size: 11px;
@@ -232,6 +261,8 @@ dd { margin: 0; font-variant-numeric: tabular-nums }
   #reportBody, #exportBody { padding-inline: 10px }
   .reportHeader { padding-left: 10px }
   .metrics dd { font-size: 12px }
+  #phaseRows { column-gap: 6px }
+  .basis { display: block; padding-left: 0 }
   #counts { gap: 2px 6px }
   .row { padding-inline: 8px; gap: 6px }
   .bar { gap: 2px }
@@ -251,16 +282,24 @@ dd { margin: 0; font-variant-numeric: tabular-nums }
   .filters button, #parts button { padding-inline: 4px; font-size: 11px }
   #tabs>button, #toolbar>button { padding-inline: 3px }
 }
-@media (max-height: 720px) {
-  body.inspecting #overview:has(.agentLane) :is(#tracks, #trackPager) { display: none }
+@media (min-height: 561px) {
+  body.inspecting:not(.big) #main { min-height: 150px }
+  body.inspecting:not(.big) #inspector { flex-shrink: 1; min-height: 0 }
+  body.inspecting:not(.big) :is(header, #overview, #toolbar, #searchbar, #notice) { flex-shrink: 0 }
+}
+@media (max-height: 820px) {
+  body.inspecting #overview:has(.agentLane) :is(#tracks, #trackPager, #gapBar) { display: none }
+}
+@media (max-height: 680px) {
+  body.inspecting :is(#tracks, #trackPager, #gapBar) { display: none }
 }
 @media (max-height: 560px) {
   #overview { padding-block: 3px }
-  body.inspecting #tracks, body.inspecting #trackPager { display: none }
+  #overview:has(.agentLane) :is(#tracks, #trackPager, #gapBar) { display: none }
   #stat { margin-bottom: 1px }
   #inspector { height: 49% }
 }
-@media (max-height: 365px) {
-  #overview:not(:has(#focusedTrack:not([hidden]))), #tracks, #trackPager { display: none }
+@media (max-height: 435px) {
+  #overview:not(:has(#focusedTrack:not([hidden]))), #tracks, #trackPager, #gapBar { display: none }
   #inspector { position: fixed; inset: 0; height: 100% }
 }

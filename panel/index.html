@@ -34,10 +34,24 @@
       <span id="trackName" class="cut"></span><span id="trackTokens"></span><span data-icon="close"></span>
     </button>
     <div id="tracks">
-      <div id="labels"><span data-text="input"></span><span data-text="assistant"></span><span data-text="tools"></span></div>
-      <div id="plot"><canvas id="axis" data-label="axis"></canvas>
+      <div id="labels">
+        <span data-text="phaseInput" class="phase-input"></span>
+        <span data-text="phaseWait" class="phase-wait"></span>
+        <span data-text="phaseOutput" class="phase-output"></span>
+        <span data-text="phaseTools" class="phase-tools"></span>
+        <span data-text="phaseApproval" class="phase-approval"></span>
+        <span data-text="phaseOther" class="phase-other"></span>
+      </div>
+      <div id="plot"><canvas id="axis" tabindex="0" data-label="axis" aria-describedby="chartKeys"></canvas>
+        <span id="chartKeys" hidden data-text="chartKeys"></span>
         <div id="scale"><span></span><span></span><span></span></div>
       </div>
+    </div>
+    <div id="gapBar" class="bar" hidden>
+      <button id="gapToggle" aria-pressed="true" aria-controls="axis" data-label="foldGaps" data-hint="gapHint">
+        <span id="gapLabel"></span><span id="idleTime"></span>
+      </button>
+      <span id="activeTime"></span>
     </div>
     <div id="trackPager" class="bar" hidden>
       <span data-text="agentTracks"></span>
@@ -45,7 +59,7 @@
       <span id="trackPage"></span>
       <button id="nextTracks" data-icon="right" data-label="nextTracks"></button>
     </div>
-    <div id="tip" role="tooltip" hidden></div>
+    <div id="tip" role="tooltip" aria-live="polite" hidden></div>
   </section>
   <nav id="toolbar" class="bar" data-label="filters" hidden>
     <div class="filters">
@@ -104,6 +118,18 @@
           <div><dt data-text="failureRate"></dt><dd id="failureRate"></dd></div>
         </dl>
         <p id="outcomes"></p>
+        <section id="timeReport">
+          <div class="bar rankHeader"><h3 data-text="timeAnalysis"></h3><span id="activeTotal"></span></div>
+          <p id="idleTotal"></p>
+          <div id="phaseBar" aria-hidden="true"></div>
+          <ol id="phaseRows"></ol>
+          <p id="timeNote"></p>
+          <details id="explanation">
+            <summary data-text="timingMethod"></summary>
+            <p id="timeMethod"></p>
+            <p data-text="timingPriority"></p>
+          </details>
+        </section>
         <section id="tokenReport">
           <div class="bar rankHeader"><h3 data-text="tokenAnalysis"></h3></div>
           <p id="usageNote"></p>

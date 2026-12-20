@@ -19,6 +19,9 @@ export function presentation(tag) {
   const clock = new Intl.DateTimeFormat(lang, {
     hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23'
   })
+  const precise = new Intl.DateTimeFormat(lang, {
+    hour: '2-digit', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3, hourCycle: 'h23'
+  })
   /** @param {number | null | undefined} ms */
   function elapsed(ms) {
     if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
@@ -40,6 +43,8 @@ export function presentation(tag) {
     lang, t, number, percent, elapsed, contextLabel,
     /** @param {number | null | undefined} ms */
     time: ms => stamp(ms) ? clock.format(ms) : '—',
+    /** @param {number | null | undefined} ms */
+    precise: ms => stamp(ms) ? precise.format(ms) : '—',
     /** @param {number | null | undefined} ms */
     when: ms => stamp(ms) ? date.format(ms) : t.notRecorded
   }

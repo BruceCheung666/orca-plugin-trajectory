@@ -16,6 +16,17 @@ test('The demo ranks by cumulative duration and shows the same time span as the 
     const report = summarize(rows, 'import')
     assert.deepEqual(report, {
       elapsed: 16700, calls: 3, settled: 3, failed: 1, timed: 3, failureRate: 1 / 3,
+      breakdown: {
+        activeMs: 15000, idleMs: 1700, idleShare: 1700 / 16700,
+        stages: [
+          { phase: 'input', durationMs: 0, estimatedMs: 0, share: 0 },
+          { phase: 'wait', durationMs: 4140, estimatedMs: 4140, share: 4140 / 15000 },
+          { phase: 'output', durationMs: 3100, estimatedMs: 0, share: 3100 / 15000 },
+          { phase: 'tools', durationMs: 5750, estimatedMs: 0, share: 5750 / 15000 },
+          { phase: 'approval', durationMs: 680, estimatedMs: 0, share: 680 / 15000 },
+          { phase: 'other', durationMs: 1330, estimatedMs: 0, share: 1330 / 15000 }
+        ]
+      },
       tokens: {
         source: 'import', context: null, requests: 4, measured: 4, rated: 4, rate: 0.63,
         totals: { inputTokens: 2820, outputTokens: 253, cacheReadTokens: 6300, cacheWriteTokens: 880, totalTokens: 10253 },

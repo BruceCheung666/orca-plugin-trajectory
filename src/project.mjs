@@ -79,7 +79,12 @@ export function timing(b, observedAt) {
   const state = stateOf(b)
   const duration = state === 'running' ? null : count(b.durationMs) ??
     (at !== null && finished !== null && finished >= at ? finished - at : null)
-  return { at, duration, state }
+  const result = { at, duration, state }
+  if (b.kind === 'approval' || b.kind === 'question') result.prompt = b.kind
+  if (b.kind === 'status' && /^Automatic approval review (?:approved|denied)\b/i.test(string(b.text))) {
+    result.prompt = 'automatic'
+  }
+  return result
 }
 
 // A roster update describes the child, even when the parent wrote the message.
@@ -105,7 +110,7 @@ export function project(item, row, detailed, tail = '', t = en) {
   const child = !row.root || Boolean(agent || item?.providerParentRef)
   const common = {
     id: row.item_id, turn: row.turn_item_id ?? '', seq: row.sequence, rev: row.revision,
-    ...timing(b, item?.observedAt), child, kind: 'meta', title: t.entry, preview: ''
+    ...timing(row.status ? { ...b, text: row.status } : b, item?.observedAt), child, kind: 'meta', title: t.entry, preview: ''
   }
   let input = '', output = '', preview = '', code = '', truncated = false
   switch (b.kind) {

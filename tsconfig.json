@@ -5,5 +5,5 @@
     "checkJs": false,
     "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
-  "include": ["tests/*.test.ts", "locales/*.mjs", "shared/*.mjs", "shared/*.d.ts", "panel/i18n.mjs", "panel/model.mjs", "panel/usage.mjs", "panel/export*.mjs"]
+  "include": ["tests/*.test.ts", "locales/*.mjs", "shared/*.mjs", "shared/*.d.ts", "panel/i18n.mjs", "panel/model.mjs", "panel/usage.mjs", "panel/timing.mjs", "panel/plot.mjs", "panel/export*.mjs"]
 }
