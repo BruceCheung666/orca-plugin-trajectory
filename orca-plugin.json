@@ -2,7 +2,7 @@
   "manifestVersion": 2,
   "id": "agent-trajectory",
   "name": "Trajectory",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "See where time goes in Orca chats and DeepSeek Harness v4 logs. Collapse gaps, follow subagents, check token usage and export masked reports.",
   "author": {
     "name": "BruceCheung666",
