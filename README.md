@@ -60,6 +60,18 @@ Save the [sample session.v4.jsonl](https://raw.githubusercontent.com/BruceCheung
 
 The preview pauses local chat reads. Click **Back to local** to resume. The example, screenshots and demo use synthetic data.
 
+## Session statistics
+
+Click **Stats** at the top of the sidebar. The example spans 16.7 seconds. One of three tool calls failed (33.3%). The two `bash` calls took 5.8 seconds in total, followed by `edit` at 630 ms.
+
+The report includes all visible entries in the selected chat since the last context clear, even on earlier pages. Search and filters leave it unchanged. Click **Refresh statistics** for a fresh snapshot of a running chat. Offline reports cover supported events in the imported file.
+
+- **Elapsed** spans the first to last recorded activity, including gaps. Overlapping time counts once.
+- The **Tool calls** count includes subcalls. Separate result messages do not add calls. **Failure rate** divides failures by successes plus failures. Running, interrupted and unconfirmed calls are excluded from the rate. A dash indicates an unavailable value.
+- **Tools by total time** lists up to ten tools by cumulative duration. Averages use only timed calls. Parallel and nested calls can add up to more than the elapsed time.
+
+![Tool times and a masked authorization header](assets/statistics.webp)
+
 ## Read the timeline
 
 | To see | What to do |
@@ -89,12 +101,12 @@ The preview pauses local chat reads. Click **Back to local** to resume. The exam
 
 The plugin filters by workspace, execution host, chat, journal generation and the last context clear. It skips hidden entries, forgotten chats and separate reasoning records. It decompresses tool output when you open the corresponding details. It does not connect to the network, write to chats, execute logged commands or read attachment contents.
 
-Imported files are parsed in panel memory. **Copy contents** writes the displayed text to the system clipboard. If the host blocks clipboard access, the panel selects the text for manual copying. Check commands and results for sensitive data before sharing.
+Trajectory replaces recognized API keys, tokens, passwords and private keys with `••••` in previews and details. The worker masks native text and the panel processes imported files in memory. The originals stay unchanged. **Copy contents** copies the displayed text, including masks. If clipboard access is blocked, the panel selects the same text for manual copying. Pattern matching may miss credentials or hide ordinary text. Review screenshots and copied text before sharing.
 
 ## Compatibility and limits
 
 - Native chats use Orca’s internal SQLite format, which can change between versions. If the log is unavailable, confirm that the workspace is local and has a native chat, then refresh. SSH workspaces and external terminal history are outside the plugin’s scope.
-- The open panel refreshes about every two seconds. It lists up to 100 recent chats with visible messages and loads up to 120 entries per page. Counts, search and filters use loaded entries.
+- The open panel refreshes about every two seconds. It lists up to 100 recent chats with visible messages and loads up to 120 entries per page. Timeline counts, search and filters use loaded entries. **Stats** covers the full visible chat.
 - If timestamps are missing, the chart uses event order. Unknown durations appear as `—`. Context usage comes from the latest record for each turn, with `≈` for estimates. The plugin cannot recover unrecorded first-token latency, billing data or missing output.
 - Native details show up to 48,000 UTF-16 code units for arguments, 78,000 for results and 28,000 for code. The panel flags clipped, truncated or unavailable content.
 - Offline preview accepts DeepSeek Harness `session.v4.jsonl` files up to 12 MiB and 40,000 lines. It pairs calls and results by call ID and skips unsupported events. Importing a file previews it without restoring or executing the session.
@@ -111,11 +123,12 @@ orca plugin test . --json
 orca plugin check . --json
 ```
 
-Run `node --test tests/journal.test.mjs tests/i18n.test.mjs` for the journal, locale and import tests alone. To check the HTML panel, run `orca plugin dev load . --json`, try the example above and finish with `orca plugin dev unload . --json`.
+Run `node --test tests/*.test.mjs` for the journal, locale, import, statistics and masking tests. To check the HTML panel, run `orca plugin dev load . --json`, try the example above and finish with `orca plugin dev unload . --json`.
 
 - [Workspace and requests](src/worker.mjs) · [Read-only queries](src/journal.mjs) · [Native events](src/project.mjs)
 - [Grouping and timeline](panel/model.mjs) · [Offline import](panel/import.mjs) · [Panel interactions](panel/app.mjs)
 - [Locale selection and translations](locales/index.mjs) · [UI labels and formatters](panel/i18n.mjs)
+- [Session statistics](shared/stats.mjs) · [Credential masking](shared/redact.mjs)
 
 ## License
 

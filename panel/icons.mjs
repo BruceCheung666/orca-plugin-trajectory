@@ -1,6 +1,7 @@
 const paths = {
   folder: ['M3 7h7l2 2h9v10H3z', 'M3 7V5h6l2 2'],
   activity: ['M2 12h4l3-9 6 18 3-9h4'],
+  stats: ['M4 3v17h17M8 16v-5m5 5V5m5 11V8'],
   refresh: ['M20 10a8 8 0 1 0-1 8', 'M20 3v7h-7'],
   import: ['M12 3v12m-4-4 4 4 4-4', 'M4 16v5h16v-5'],
   down: ['m6 9 6 6 6-6'],

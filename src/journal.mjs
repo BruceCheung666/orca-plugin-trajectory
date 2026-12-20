@@ -1,6 +1,8 @@
 import { zstdDecompressSync } from 'node:zlib'
 import { resolveLocale } from '../locales/index.mjs'
-import { project } from './project.mjs'
+import { project, timing } from './project.mjs'
+import { preview, redact } from '../shared/redact.mjs'
+import { summarize } from '../shared/stats.mjs'
 
 // Neither runtime is allowed to create a database, run migrations or acquire a writer transaction.
 async function open(file) {
@@ -15,9 +17,8 @@ async function open(file) {
 const PAGE = 120
 const sessionsSQL = `
   SELECT c.session_id AS id, c.epoch, c.last_sequence AS version, c.last_activity_at AS updated,
-    substr(json_extract(r.record_json, '$.conversationName'), 1, 100) AS title,
-    substr(json_extract(r.record_json, '$.provider'), 1, 40) AS provider,
-    substr(json_extract(r.record_json, '$.options.model'), 1, 80) AS model,
+    substr(json_extract(r.record_json, '$.conversationName'), 1, 1024) AS title,
+    substr(json_extract(r.record_json, '$.options.model'), 1, 256) AS model,
     max(c.context_boundary, coalesce((SELECT max(x.sequence) FROM journal_items x WHERE x.session_id = c.session_id
       AND x.epoch = c.epoch AND x.hidden = 0 AND x.context_clear = 1), 0)) AS cleared
   FROM journal_chat_state c JOIN agent_session_records r USING(session_id)
@@ -82,16 +83,42 @@ function readItem(row, tail, selected, detail, t) {
   return project(item, row, detail, suffix, t)
 }
 
-function snapshot(db, workspace, input, detail) {
+// Only run this scan when the user opens statistics. Iterate over metadata in
+// the same read transaction as session selection, without fetching tool blobs.
+function* sessionEntries(db, bind, t) {
+  const sql = `SELECT kind, lifecycle_state,
+    CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,
+      '$.observedAt', '$.body.startedAt', '$.body.completedAt', '$.body.durationMs',
+      '$.body.endedAs', '$.body.outcome', '$.body.state', '$.body.tone',
+      '$.body.resolution.state', '$.body.resolution.resolvedAt', '$.body.name') END AS fields
+    FROM journal_items WHERE ${visible}`
+  for (const row of db.prepare(sql).iterate(...bind)) {
+    const [at, startedAt, completedAt, durationMs, endedAs, outcome, state, tone, resolution, resolvedAt, name] =
+      row.fields ? JSON.parse(row.fields) : []
+    const body = { kind: row.kind, startedAt, completedAt, durationMs, endedAs, outcome, tone,
+      state: state ?? row.lifecycle_state, resolution: { state: resolution, resolvedAt } }
+    const toolCall = row.kind === 'tool-call'
+    yield { ...timing(body, at), toolCall, title: toolCall ? preview(name) || t.toolCall : '' }
+  }
+}
+
+function snapshot(db, workspace, input, action) {
+  const detail = action === 'detail'
   const sessions = db.prepare(sessionsSQL).all(workspace)
   const limited = sessions.length > 100
   if (limited) sessions.pop()
   const selected = input.session ? sessions.find(s => s.id === input.session) : sessions[0]
-  if (!selected) return input.session || detail ? null : { sessions: [], rows: [], limited }
+  if (!selected) return input.session || action !== 'snapshot' ? null : { sessions: [], rows: [], limited }
   if (input.epoch && input.epoch !== selected.epoch) return null
   // A replacement can reuse both the physical epoch and item IDs.
   if (input.cleared != null && input.cleared !== selected.cleared) return null
   const bind = [selected.id, selected.epoch, selected.cleared]
+  const { t } = resolveLocale(input.locale)
+  if (action === 'stats') return { stats: summarize(sessionEntries(db, bind, t)) }
+  for (const chat of sessions) {
+    chat.title = redact(chat.title).slice(0, 100)
+    chat.model = redact(chat.model).slice(0, 80)
+  }
   const before = input.before
   const version = [selected.version, selected.cleared, ...(before ?? [])].join('/')
   const header = { sessions, limited, session: selected.id, epoch: selected.epoch, version }
@@ -112,7 +139,6 @@ function snapshot(db, workspace, input, detail) {
   const hasTail = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='journal_text_tail'").get()
   const tail = hasTail ? db.prepare(`SELECT substr(text,1,8192) AS text, length(text) > 8192 AS clipped
     FROM journal_text_tail WHERE session_id=? AND epoch=? AND item_id=? AND seq>? ORDER BY seq LIMIT ?`) : null
-  const { t } = resolveLocale(input.locale)
   if (detail) {
     const r = db.prepare(sql + ' AND item_id=?').get(2097152, ...bind, input.id)
     return r ? readItem(r, tail, selected, true, t) : null
@@ -135,11 +161,11 @@ function snapshot(db, workspace, input, detail) {
   return { ...header, earlier, previous, rows, before: more ? start : null }
 }
 
-export async function readJournal(file, workspace, input = {}, detail = false) {
+export async function readJournal(file, workspace, input = {}, action = 'snapshot') {
   const db = await open(file)
   try {
     db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA busy_timeout=250; BEGIN')
-    return snapshot(db, workspace, input, detail)
+    return snapshot(db, workspace, input, action)
   } finally {
     db.close()
   }

@@ -1,11 +1,12 @@
 // @ts-check
 import en from '../locales/en.mjs'
+import { MASK } from '../shared/redact.mjs'
 
 /**
  * @typedef {'failed' | 'interrupted' | 'running' | 'done' | 'ended' | 'unknown' | ''} State
  * @typedef {{id: string, kind: string, title: string, preview?: string, state: State,
  *   number?: number, turn?: string, opener?: string, child?: boolean, call?: string,
- *   agent?: string, parent?: string, parentId?: string | null, at?: number | null, duration?: number | null}} Row
+ *   agent?: string, parent?: string, parentId?: string | null, toolCall?: boolean, at?: number | null, duration?: number | null}} Row
  * @typedef {{head?: Row, key: string, label: string, rows: Row[]}} Group
  */
 
@@ -33,7 +34,7 @@ export function organize(rows, earlier = 0, previous = null, t = en) {
   let n = earlier
   for (const r of rows) {
     if (r.kind === 'turn' && !r.child) mark(r, ++n, false)
-    else if (r.call) owners.set(JSON.stringify([r.turn, r.call]), r.id)
+    else if (r.call && !r.call.includes(MASK)) owners.set(JSON.stringify([r.turn, r.call]), r.id)
   }
   const children = new Map()
   for (const row of rows) {
@@ -101,16 +102,18 @@ export function selectRows(data, query, filter, folded, hidden, t = en) {
 }
 
 /** A single axis uses either timestamps or ordinals for all entries.
- * @param {Row[]} rows
+ * @param {Row[]} rows Plotted events, excluding group headers.
+ * @param {Row[]} bounds Loaded entries, including turn starts and ends.
  */
-export function chart(rows) {
+export function chart(rows, bounds = rows) {
   let start = Infinity, end = -Infinity
-  for (const r of rows) {
+  for (const r of bounds) {
+    if (r.kind === 'turn' && !r.child && !stamp(r.at)) continue
     if (!stamp(r.at)) { start = Infinity; end = -Infinity; break }
     start = Math.min(start, r.at)
     end = Math.max(end, r.at + (r.duration ?? 0))
   }
-  const timed = rows.length > 1 && end > start
+  const timed = rows.length > 0 && end > start
   const points = rows.map((row, idx) => ({
     id: row.id, lane: lane(row),
     x: timed && row.at != null ? (row.at - start) / (end - start) : (idx + 0.5) / rows.length,

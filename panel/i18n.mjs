@@ -12,6 +12,7 @@ import { stamp } from './model.mjs'
 export function presentation(tag) {
   const { lang, t } = resolveLocale(tag)
   const number = new Intl.NumberFormat(lang).format
+  const percent = new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: 1 }).format
   const compact = new Intl.NumberFormat(lang, { notation: 'compact', maximumFractionDigits: 1 }).format
   const date = new Intl.DateTimeFormat(lang, { dateStyle: 'medium', timeStyle: 'medium' })
   // Use an unambiguous 24-hour scale even in a narrow sidebar.
@@ -36,7 +37,7 @@ export function presentation(tag) {
     return (ctx.estimate ? '≈' : '') + tokens(ctx.tokens) + (ctx.limit ? ' / ' + tokens(ctx.limit) : '')
   }
   return {
-    lang, t, number, elapsed, contextLabel,
+    lang, t, number, percent, elapsed, contextLabel,
     /** @param {number | null | undefined} ms */
     time: ms => stamp(ms) ? clock.format(ms) : '—',
     /** @param {number | null | undefined} ms */

@@ -37,6 +37,12 @@ test('详情必须绑定到会话和日志代际，分页游标必须是三个�
   const d = await w.request('detail', { id: 'item', session: '1', scope: 'x' })
   assert(d && typeof d === 'object' && 'code' in d)
   assert.equal(d.code, 'invalid')
+  const ref = { session: '1', epoch: 'a', scope: 'here' }
+  for (const input of [ref, { ...ref, cleared: 0, before: [1, 2, 3] }, { cleared: 0 }]) {
+    const stats = await w.request('stats', input)
+    assert(stats && typeof stats === 'object' && 'code' in stats)
+    assert.equal(stats.code, 'invalid')
+  }
   assert.equal(host.calls.length, 0)
   await w.deactivate()
 })

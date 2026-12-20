@@ -1,15 +1,12 @@
 import en from '../locales/en.mjs'
+import { formatValue, preview as short, redact } from '../shared/redact.mjs'
 
 // Manual, in-memory DSH v4 event preview. Files never cross the panel/worker bridge.
 export const MAX_BYTES = 12 * 1024 * 1024
 const str = x => typeof x === 'string' ? x : ''
 const number = x => Number.isSafeInteger(x) && x >= 0 ? x : null
-const short = x => str(x).slice(0, 720).replace(/\s+/g, ' ').trim().slice(0, 180)
 const duration = (a, b) => a != null && b != null && b >= a ? b - a : null
-function show(x, t) {
-  if (x == null || typeof x === 'string') return str(x)
-  try { return JSON.stringify(x, null, 2) } catch { return t.formatFailed }
-}
+const show = (x, t) => formatValue(x, t.formatFailed)
 function content(blocks, t) {
   if (!Array.isArray(blocks)) return str(blocks)
   return blocks.map(b => {
@@ -49,7 +46,7 @@ export function parseDSH(text, t = en) {
       rows.push(row)
       const item = { record: row }
       for (const part of ['input', 'output', 'sourceText']) {
-        const value = str(detail[part])
+        const value = part === 'input' && kind === 'tool' ? str(detail[part]) : redact(detail[part])
         item[part] = value.slice(0, 100000)
         if (value.length > 100000) item.clipped = true
       }
@@ -127,13 +124,13 @@ export function parseDSH(text, t = en) {
         const callKey = JSON.stringify([turn?.id, child, id])
         let row = id && isResult ? calls.get(callKey) : null
         if (!row) {
-          const input = show(d.arguments, t)
           let args = d.arguments
           if (typeof args === 'string') {
             try { args = JSON.parse(args) } catch { /* Preserve the literal arguments. */ }
           }
+          const input = show(args, t)
           row = add('tool', short(d.name) || t.toolResult, {
-            call: id, child, parent: child ? str(d.parentCallId) || str(d.rootCallId) : '',
+            toolCall: !isResult, call: redact(id), child, parent: child ? redact(d.parentCallId || d.rootCallId) : '',
             state: 'running', at: isResult ? null : at,
             preview: short(args?.description) || short(args?.command) || short(args?.file_path) || short(input)
           }, { input, sourceText: str(args?.code) || str(args?.command) })
@@ -143,7 +140,7 @@ export function parseDSH(text, t = en) {
           const result = child ? d : m
           row.state = result.isError || result.error ? 'failed' : 'done'
           row.duration = duration(row.at, at)
-          const out = content(result.content, t) || show(result.error, t)
+          const out = redact(content(result.content, t)) || show(result.error, t)
           const item = details.get(row.id)
           item.output = out.slice(0, 100000)
           item.clipped ||= out.length > 100000

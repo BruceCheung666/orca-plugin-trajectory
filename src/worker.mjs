@@ -1,6 +1,7 @@
 import { isAbsolute, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { resolveLocale } from '../locales/index.mjs'
+import { redact } from '../shared/redact.mjs'
 import { readJournal } from './journal.mjs'
 
 // A frame can select a session, never a folder, database, or workspace.
@@ -17,7 +18,7 @@ export function workspaceKey(context, entries) {
   return id.startsWith('identity:') || id === raw ? raw : null
 }
 
-function valid(input, detail) {
+function valid(input, action) {
   const id = x => typeof x === 'string' && x.length > 0 && x.length <= 1024
   if (!input || typeof input !== 'object' || Array.isArray(input)) return false
   if (input.session != null && !id(input.session)) return false
@@ -29,13 +30,14 @@ function valid(input, detail) {
       input.before.every(n => Number.isSafeInteger(n) && n >= 0))) return false
   if (input.session && !input.scope) return false
   if (input.before && !(input.session && input.epoch)) return false
-  return !detail || Boolean(input.session && input.epoch && id(input.id))
+  if (action === 'stats') return Boolean(input.session && input.epoch && input.cleared != null && !input.before)
+  return action !== 'detail' || Boolean(input.session && input.epoch && id(input.id))
 }
 
 export default function activate(orca) {
   let cached
-  async function query(input, detail, signal) {
-    if (!valid(input, detail)) return { ok: false, code: 'invalid' }
+  async function query(input, action, signal) {
+    if (!valid(input, action)) return { ok: false, code: 'invalid' }
     const context = () => orca.host.call('workspace.readContext', {})
     const current = await context()
     const id = current?.workspaceId
@@ -53,7 +55,7 @@ export default function activate(orca) {
     if (!profile || !isAbsolute(profile)) return { ok: false, code: 'database' }
     let data
     try {
-      data = await readJournal(join(profile, 'agent-session-domain.db'), key, input, detail)
+      data = await readJournal(join(profile, 'agent-session-domain.db'), key, input, action)
     } catch (error) {
       const msg = String(error?.message)
       if (/locked|busy/i.test(msg)) return { ok: false, code: 'busy' }
@@ -62,12 +64,12 @@ export default function activate(orca) {
     }
     if (signal?.aborted || (await context())?.workspaceId !== id) return { ok: false, code: 'changed' }
     if (!data) return { ok: false, code: 'stale' }
-    return { ok: true, scope, workspace: current.displayName, ...data }
+    return { ok: true, scope, workspace: redact(current.displayName), ...data }
   }
-  for (const name of ['snapshot', 'detail']) {
+  for (const name of ['snapshot', 'detail', 'stats']) {
     orca.panels.handle(name, async (input, { signal }) => {
       let response
-      try { response = await query(input ?? {}, name === 'detail', signal) }
+      try { response = await query(input ?? {}, name, signal) }
       catch { response = { ok: false, code: 'scope' } }
       if (response.ok) return response
       const { t } = resolveLocale(input?.locale)

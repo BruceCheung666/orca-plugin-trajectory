@@ -2,7 +2,8 @@
   "extends": "./.orca/types/tsconfig.json",
   "compilerOptions": {
     "allowJs": true,
-    "checkJs": false
+    "checkJs": false,
+    "lib": ["ES2022", "DOM", "DOM.Iterable"]
   },
-  "include": ["tests/*.test.ts", "locales/*.mjs", "panel/i18n.mjs", "panel/model.mjs"]
+  "include": ["tests/*.test.ts", "locales/*.mjs", "shared/*.mjs", "panel/i18n.mjs", "panel/model.mjs"]
 }

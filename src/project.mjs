@@ -1,16 +1,11 @@
 import en from '../locales/en.mjs'
+import { formatValue, preview as line, redact } from '../shared/redact.mjs'
 
 // Only fields needed by the view cross from the worker into the panel.
 const string = x => typeof x === 'string' ? x : ''
 const count = x => Number.isFinite(x) && x >= 0 ? x : null
 const key = x => string(x).slice(0, 256)
-const line = x => string(x).slice(0, 800).replace(/\s+/g, ' ').trim().slice(0, 180)
-
-function format(x, t) {
-  if (typeof x === 'string') return x
-  if (x == null) return ''
-  try { return JSON.stringify(x, null, 2) } catch { return t.formatFailed }
-}
+const format = (x, t) => formatValue(x, t.formatFailed)
 
 export function contextFact(usage) {
   const used = usage?.used
@@ -51,17 +46,26 @@ function messageText(b, suffix, t) {
   return texts.join('\n')
 }
 
-export function project(item, row, detailed, tail = '', t = en) {
-  const b = item?.body ?? {}
-  const at = count(b.startedAt) ?? count(item?.observedAt)
+/** Derive the same times and outcomes for the timeline and whole-session statistics.
+ * @param {object} b Native event body or its timing fields.
+ * @param {number} observedAt Fallback journal timestamp.
+ * @returns Recorded start, duration and normalized outcome.
+ */
+export function timing(b, observedAt) {
+  const at = count(b.startedAt) ?? count(observedAt)
   const finished = count(b.completedAt) ?? count(b.resolution?.resolvedAt)
   const state = stateOf(b)
   const duration = state === 'running' ? null : count(b.durationMs) ??
     (at !== null && finished !== null && finished >= at ? finished - at : null)
+  return { at, duration, state }
+}
+
+export function project(item, row, detailed, tail = '', t = en) {
+  const b = item?.body ?? {}
   const child = !row.root || Boolean(item?.agentId || item?.providerParentRef)
   const common = {
     id: row.item_id, turn: row.turn_item_id ?? '', seq: row.sequence, rev: row.revision,
-    at, duration, state, child, kind: 'meta', title: t.entry, preview: ''
+    ...timing(b, item?.observedAt), child, kind: 'meta', title: t.entry, preview: ''
   }
   let input = '', output = '', preview = '', code = '', truncated = false
   switch (b.kind) {
@@ -70,8 +74,10 @@ export function project(item, row, detailed, tail = '', t = en) {
       common.kind = role === 'user' ? 'user' : role === 'assistant' ? 'assistant' : role === 'tool' ? 'tool' : 'meta'
       common.title = ({ user: t.user, assistant: t.assistant, tool: t.toolMessage, meta: t.system })[common.kind]
       preview = messageText(b, tail, t)
-      if (role === 'user') input = preview
-      else output = preview
+      if (detailed) {
+        if (role === 'user') input = redact(preview)
+        else output = redact(preview)
+      }
       break
     }
     case 'turn':
@@ -88,15 +94,16 @@ export function project(item, row, detailed, tail = '', t = en) {
       break
     case 'tool-call': {
       common.kind = 'tool'
+      common.toolCall = true
       common.title = line(b.name) || t.toolCall
-      common.call = key(b.callId)
+      common.call = key(redact(b.callId))
       const args = b.input
       preview = [args?.description, args?.command, args?.cmd, args?.path, args?.query,
         args?.file_path, args?.code, args].find(x => typeof x === 'string' && x.trim()) ?? ''
       if (detailed) {
         input = format(args, t)
-        code = string(args?.code) || string(args?.command) || string(args?.cmd)
-        output = string(b.output?.head)
+        code = redact(args?.code || args?.command || args?.cmd)
+        output = redact(b.output?.head)
       }
       if (Number.isInteger(b.exitCode)) common.exitCode = b.exitCode
       if (count(b.output?.byteLength) !== null) common.bytes = b.output.byteLength
@@ -109,7 +116,7 @@ export function project(item, row, detailed, tail = '', t = en) {
       preview = string(b.path)
       if (detailed) {
         input = format(b.paths ?? b.path, t)
-        output = string(b.patch?.head)
+        output = redact(b.patch?.head)
       }
       truncated ||= Boolean(b.patch?.truncated)
       break
@@ -119,22 +126,22 @@ export function project(item, row, detailed, tail = '', t = en) {
       common.title = b.kind === 'question' ? t.question : t.approval
       preview = string(b.question) || string(b.title) || string(b.description)
       if (detailed) {
-        input = [preview, string(b.detail), format(b.questions ?? b.options, t)].filter(Boolean).join('\n')
+        input = [redact(preview), redact(b.detail), format(b.questions ?? b.options, t)].filter(Boolean).join('\n')
         output = format(b.resolution?.answers ?? b.resolution?.selectedOptionId, t)
       }
       break
     case 'status':
       common.title = b.presentation === 'compaction' || b.compaction ? t.compaction : t.status
-      preview = output = string(b.text)
+      preview = output = redact(b.text)
       break
     default:
       common.title = line(b.kind) || t.unrecognized
-      preview = output = string(b.title) || string(b.text)
+      preview = output = redact(b.title || b.text)
   }
   if (row.oversize && !preview) preview = t.showDetails
   if (child) {
-    common.parent = key(item?.providerParentRef)
-    common.agent = key(item?.agentId)
+    common.parent = key(redact(item?.providerParentRef))
+    common.agent = key(redact(item?.agentId))
   }
   common.preview = line(preview)
   common.truncated = truncated

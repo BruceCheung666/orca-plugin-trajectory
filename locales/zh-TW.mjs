@@ -1,6 +1,26 @@
 // @ts-check
-/** @satisfies {typeof import('./en.mjs').default} */
-export default {
+/** @type {typeof import('./en.mjs').default} */
+const messages = {
+  stats: '統計',
+  statsTitle: '對話統計',
+  refreshStats: '重新整理統計',
+  statsError: '無法讀取統計，請重新整理後再試。',
+  snapshot: '完整對話 · 更新於',
+  importedStats: '完整匯入對話',
+  totalTime: '總耗時',
+  totalCalls: '工具呼叫',
+  failureRate: '失敗率',
+  outcomes: (success, failed) => '成功 ' + success + ' 次 · 失敗 ' + failed + ' 次',
+  excluded: n => '另有 ' + n + ' 次不計入失敗率',
+  noOutcomes: '目前沒有已確認成功或失敗的呼叫。',
+  ranking: '工具累計耗時排行',
+  average: '平均',
+  timed: '有耗時紀錄',
+  rankNote: (timed, calls) => calls + ' 次呼叫中有 ' + timed + ' 次記錄了耗時。平行和巢狀呼叫可能重疊。',
+  elapsedNote: '總耗時包含最早和最晚活動之間的等待時間。',
+  noTimes: '目前沒有工具耗時紀錄。',
+  noCalls: '這次對話沒有工具呼叫。',
+  masked: '已隱藏疑似憑證，複製時也會保留遮罩。',
   appName: '軌跡',
   localSessions: '本機對話',
   localWorkspace: '本機工作區',
@@ -180,3 +200,5 @@ export default {
   minute: '分',
   hour: '小時'
 }
+
+export default messages

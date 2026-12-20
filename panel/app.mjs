@@ -2,6 +2,8 @@ import { icon, icons } from './icons.mjs'
 import { bad, organize, selectRows, chart } from './model.mjs'
 import { ImportError, MAX_BYTES, parseDSH } from './import.mjs'
 import { presentation, translateDocument } from './i18n.mjs'
+import { MASK, redact } from '../shared/redact.mjs'
+import { summarize } from '../shared/stats.mjs'
 
 const hostLanguage = () => window.orca ? window.orca.locale : navigator.language
 let hostTag = hostLanguage()
@@ -17,7 +19,7 @@ const s = {
 }
 let data = organize([]), view = selectRows(data, '', 'all', s.folded, s.hidden)
 let timer, request, detailRequest, refreshGeneration = 0, detailGeneration = 0
-let frame = 0, toastTimer, workspaceSeen
+let frame = 0, toastTimer, workspaceSeen, statsRequest
 icons()
 translateDocument(document, language)
 ui.workspace.textContent = t.localSessions
@@ -98,6 +100,7 @@ function rebuild(tail = false) {
   ui.fold.disabled = view.searching
   ui.matches.textContent = s.query ? t.matches(view.shown.length) : ''
   ui.overview.hidden = !s.rows.length
+  ui.stats.hidden = !s.rows.length
   ui.toolbar.hidden = !s.rows.length
   ui.latest.hidden = Boolean(s.imported || s.active || s.query || s.filter !== 'all') || (s.follow && !s.pending)
   ui.latest.lastChild.textContent = s.pending ? t.pending : t.latest
@@ -119,14 +122,87 @@ function renderStats() {
     ui.counts.append(item)
   }
   add(data.groups.filter(g => g.head).length, t.turnUnit)
-  add(data.events.filter(r => r.kind === 'tool').length, t.toolUnit)
+  add(data.events.filter(r => r.toolCall).length, t.toolUnit)
   const issues = data.events.filter(bad).length
   if (issues) add(issues, t.issueUnit, 'danger')
   ui.counts.title = t.loadedStats
-  const axis = chart(data.events)
+  const axis = chart(data.events, s.rows)
   ui.span.textContent = axis.timed ? language.elapsed(axis.end - axis.start) : t.entries(data.events.length)
   ui.span.title = axis.timed ? t.timeSpan : t.byOrder
 }
+
+function renderReport(stats) {
+  const { elapsed, calls, settled, failed, failureRate, ranked, rankedCount } = stats
+  const number = language.number
+  ui.reportStatus.textContent = s.imported ? t.importedStats : t.snapshot + ' ' + language.time(Date.now())
+  ui.elapsed.textContent = language.elapsed(elapsed)
+  ui.callCount.textContent = number(calls)
+  ui.failureRate.textContent = failureRate == null ? '—' : language.percent(failureRate)
+  ui.failureRate.classList.toggle('failed', failed > 0)
+  ui.outcomes.hidden = calls === 0
+  ui.outcomes.textContent = settled ? t.outcomes(number(settled - failed), number(failed)) : t.noOutcomes
+  if (settled && calls > settled) ui.outcomes.append(' · ' + t.excluded(number(calls - settled)))
+  ui.rankCount.textContent = rankedCount > ranked.length ? number(ranked.length) + ' / ' + number(rankedCount) : ''
+  ui.ranking.replaceChildren(...ranked.map((tool, index) => {
+    const row = el('li'), head = el('div', 'bar rankLine')
+    const name = el('span', 'toolName cut', tool.name)
+    name.title = tool.name
+    head.append(el('span', 'rankIndex', number(index + 1)), name, el('span', 'metric duration', language.elapsed(tool.total)))
+    const track = el('div', 'timeTrack')
+    const fill = el('div', 'timeFill')
+    fill.style.width = (ranked[0].total ? tool.total / ranked[0].total * 100 : 0) + '%'
+    track.append(fill)
+    const info = el('div', 'rankInfo')
+    info.append(el('span', '', number(tool.calls) + ' ' + t.toolUnit(tool.calls)))
+    if (tool.timed !== tool.calls) info.append(el('span', '', t.timed + ' ' + number(tool.timed)))
+    info.append(el('span', '', t.average + ' ' + language.elapsed(tool.total / tool.timed)))
+    if (tool.failed) info.append(el('span', 'failed', t.failed + ' ' + number(tool.failed)))
+    row.append(head, track, info)
+    return row
+  }))
+  ui.rankNote.textContent = ranked.length ? t.rankNote(number(stats.timed), number(calls)) : t.noTimes
+  if (!calls) ui.rankNote.textContent = t.noCalls
+  ui.reportData.hidden = false
+}
+
+function closeReport() {
+  statsRequest?.abort()
+  if (ui.report.open) ui.report.close()
+  ui.reportData.hidden = true
+  ui.ranking.replaceChildren()
+}
+
+async function openReport() {
+  statsRequest?.abort()
+  const controller = statsRequest = new AbortController()
+  ui.reloadReport.hidden = Boolean(s.imported)
+  ui.reloadReport.disabled = true
+  ui.reportStatus.textContent = t.loading
+  if (!ui.report.open) {
+    ui.report.showModal()
+    ui.reportBody.scrollTop = 0
+  }
+  try {
+    if (s.imported) return renderReport(summarize(s.rows))
+    const result = await orca.plugin.request('stats', sessionRef(), { signal: controller.signal, timeoutMs: 15000 })
+    if (controller.signal.aborted) return
+    if (!result.ok) {
+      if (['changed', 'stale', 'scope', 'workspace'].includes(result.code)) {
+        reset(); empty(t.reloading); void refresh(true, true); return
+      }
+      throw failedRequest(result)
+    }
+    renderReport(result.stats)
+  } catch (error) {
+    if (!controller.signal.aborted) ui.reportStatus.textContent = explain(error, t.statsError)
+  } finally {
+    if (!controller.signal.aborted) ui.reloadReport.disabled = false
+  }
+}
+ui.stats.onclick = ui.reloadReport.onclick = () => void openReport()
+ui.closeReport.onclick = closeReport
+ui.report.oncancel = event => { event.preventDefault(); closeReport() }
+ui.report.onclick = event => { if (event.target === ui.report) closeReport() }
 
 function renderWindow() {
   const scroll = Math.max(0, ui.feed.scrollTop - ui.list.offsetTop)
@@ -237,7 +313,7 @@ function renderChart() {
     const x = Math.round(2 + (width - 4) * n / 4) + .5
     ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke()
   }
-  const axis = chart(data.events)
+  const axis = chart(data.events, s.rows)
   plot = { points: axis.points, width }
   if (view.searching) {
     const matches = new Set(view.shown.map(row => row.id))
@@ -314,6 +390,7 @@ function sessionRef() {
 function commit(snapshot, tail) {
   const changed = s.session !== snapshot.session || s.epoch !== snapshot.epoch || wasCleared(snapshot)
   if (changed) {
+    closeReport()
     s.folded.clear(); s.hidden.clear(); closeDetail()
     s.before = null
   }
@@ -538,6 +615,7 @@ function renderDetail() {
     return b
   }))
   const warnings = []
+  if (d[s.part]?.includes(MASK)) warnings.push(t.masked)
   if (d.unavailable) warnings.push(t.compressed)
   if (r.truncated) warnings.push(t.truncated)
   if (d.clipped) warnings.push(t.clipped)
@@ -581,6 +659,7 @@ function move(delta) {
 }
 
 function reset() {
+  closeReport()
   request?.abort(); detailRequest?.abort()
   refreshGeneration++; s.page++; clearTimeout(timer); clearTimeout(toastTimer)
   ui.toast.hidden = true
@@ -667,7 +746,7 @@ ui.prev.onclick = () => move(-1)
 ui.next.onclick = () => move(1)
 ui.wrap.onclick = () => { s.wrap = !s.wrap; renderDetail() }
 ui.copy.onclick = async () => {
-  const text = s.detail?.[s.part]
+  const text = ui.detail.querySelector('pre')?.textContent
   if (!text) return
   try {
     await navigator.clipboard.writeText(text)
@@ -702,8 +781,8 @@ ui.file.onchange = async () => {
     liveButton()
     ui.live.hidden = true
     ui.importBar.hidden = false
-    ui.fileLabel.textContent = imported.title || file.name
-    ui.fileLabel.title = file.name
+    ui.fileLabel.textContent = imported.title || redact(file.name)
+    ui.fileLabel.title = redact(file.name)
     importedHeader()
     rebuild(true)
   } catch (error) { toast(error instanceof ImportError ? error.message : t.importFailed) }
@@ -717,6 +796,7 @@ ui.local.onclick = () => {
   void refresh(true, true)
 }
 document.addEventListener('keydown', event => {
+  if (ui.report.open) return
   const input = /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)
   if (event.key === 'Escape') {
     if (!ui.inspector.hidden) { closeDetail(); ui.feed.focus() }
@@ -738,6 +818,7 @@ function syncLanguage() {
   if (next.lang === language.lang) return false
   language = next
   t = next.t
+  closeReport()
   translateDocument(document, language)
   liveButton()
   labelButton(ui.expand, document.body.classList.contains('big') ? t.shrink : t.expand)
@@ -783,6 +864,6 @@ if (window.orca?.on) orca.on('workspace.changed', ({ context }) => {
   reset(); empty(t.reading)
   void refresh(true, true)
 })
-window.addEventListener('pagehide', () => { request?.abort(); detailRequest?.abort(); clearTimeout(timer); resize.disconnect() })
+window.addEventListener('pagehide', () => { closeReport(); request?.abort(); detailRequest?.abort(); clearTimeout(timer); resize.disconnect() })
 liveButton()
 void refresh(true, true)

@@ -1,6 +1,26 @@
 // @ts-check
-/** @satisfies {typeof import('./en.mjs').default} */
-export default {
+/** @type {typeof import('./en.mjs').default} */
+const messages = {
+  stats: '统计',
+  statsTitle: '会话统计',
+  refreshStats: '刷新统计',
+  statsError: '统计读取失败，请刷新重试。',
+  snapshot: '完整会话 · 更新于',
+  importedStats: '完整导入会话',
+  totalTime: '总耗时',
+  totalCalls: '工具调用',
+  failureRate: '失败率',
+  outcomes: (success, failed) => '成功 ' + success + ' 次 · 失败 ' + failed + ' 次',
+  excluded: n => '另有 ' + n + ' 次不计入失败率',
+  noOutcomes: '暂无明确成功或失败的调用。',
+  ranking: '工具累计耗时排行',
+  average: '平均',
+  timed: '有耗时记录',
+  rankNote: (timed, calls) => calls + ' 次调用中有 ' + timed + ' 次记录了耗时。并行和嵌套调用可能重叠。',
+  elapsedNote: '总耗时包含最早和最晚活动之间的等待时间。',
+  noTimes: '暂无工具耗时记录。',
+  noCalls: '本次会话没有工具调用。',
+  masked: '已隐藏疑似凭据，复制时也会保留脱敏标记。',
   appName: '轨迹',
   localSessions: '本机会话',
   localWorkspace: '本机工作区',
@@ -180,3 +200,5 @@ export default {
   minute: '分',
   hour: '小时'
 }
+
+export default messages

@@ -52,6 +52,39 @@ strong { font-weight: 600 }
 header { padding: 8px 11px 0 }
 .top { color: var(--sub) }
 #workspace, #fileLabel { flex: 1; margin-left: 3px; font-size: 11px; font-weight: 500 }
+#stats { font-size: 11px; font-weight: 500; color: var(--accent); padding-inline: 5px }
+#report {
+  width: min(430px, calc(100% - 20px)); max-width: none; max-height: calc(100dvh - 24px);
+  padding: 0; color: var(--fg); background: var(--bg); border: 1px solid var(--line);
+  border-radius: 10px; box-shadow: 0 6px 24px #0002; overflow: hidden;
+}
+#report[open] { display: flex; flex-direction: column }
+#report::backdrop { background: #10152245 }
+.reportHeader { padding: 9px 6px 8px 13px; border-bottom: 1px solid var(--line); gap: 1px }
+#report h2, #report h3 { margin: 0 auto 0 0; font-size: 13px; font-weight: 500; color: var(--fg) }
+#report h3 { font-size: 12px }
+#reportBody {
+  overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 10px 13px 13px;
+  user-select: text; font-size: 11px; color: var(--sub); font-variant-numeric: tabular-nums;
+}
+#report p { margin: 0; overflow-wrap: anywhere }
+.metrics {
+  grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 10px 0; margin: 8px 0;
+  background: var(--surface); border-radius: 6px; text-align: center; font-size: 11px;
+}
+.metrics div + div { border-left: 1px solid var(--line) }
+.metrics dd { margin-top: 2px; color: var(--fg); font-size: 14px; font-weight: 500; overflow-wrap: anywhere }
+.rankHeader { border-top: 1px solid var(--line); margin-top: 13px; padding-top: 11px }
+#ranking { list-style: none; margin: 0; padding: 0 }
+#ranking li { margin-top: 11px }
+.rankLine { gap: 6px; color: var(--fg) }
+.rankIndex { color: var(--sub); min-width: 1.3em }
+.toolName, .rankLine .duration { font: 500 11.5px/1.5 var(--mono) }
+.rankLine .duration { white-space: nowrap }
+.timeTrack { margin: 4px 0; height: 5px; background: var(--rule); border-radius: 3px }
+.timeFill { height: 100%; background: var(--tool); border-radius: inherit }
+.rankInfo { display: flex; flex-wrap: wrap; gap: 2px 12px }
+#report #rankNote { margin: 12px 0 4px }
 .live { font-size: 11px; font-weight: 500; color: var(--tool); padding: 2px 5px }
 .live i, .flag::before { display: inline-block; border-radius: 50%; background: currentColor; width: 6px; height: 6px }
 .live.paused { color: var(--live) }
@@ -68,6 +101,7 @@ option { color: var(--fg); background: var(--bg) }
 #local, #choose { background: var(--soft); color: var(--accent) }
 #notice, #warning { color: var(--live); background: color-mix(in srgb,var(--live) 7%,var(--bg)); font-size: 11px; padding: 5px 12px }
 #notice { max-height: 72px; overflow: auto; margin-top: 5px }
+#warning { max-height: 32%; overflow: auto }
 #notice.info { color: var(--sub); background: var(--surface) }
 #overview { position: relative; padding: 9px 12px 5px }
 #stat { justify-content: space-between; margin-bottom: 6px; font-size: 11px; color: var(--sub) }
@@ -159,6 +193,9 @@ dt { color: var(--sub) }
 dd { margin: 0; font-variant-numeric: tabular-nums }
 @media (max-width: 330px) {
   header, #overview { padding-inline: 8px }
+  #reportBody { padding-inline: 10px }
+  .reportHeader { padding-left: 10px }
+  .metrics dd { font-size: 12px }
   #counts { gap: 2px 6px }
   .row { padding-inline: 8px; gap: 6px }
   .bar { gap: 2px }
@@ -171,6 +208,8 @@ dd { margin: 0; font-variant-numeric: tabular-nums }
   .group .flag + .tag { display: none }
 }
 @media (max-width: 300px) {
+  #stats [data-text] { display: none }
+  .top button { padding-inline: 3px }
   #tabs, #toolbar { padding-inline: 5px }
   .filters button, #parts button { padding-inline: 4px; font-size: 11px }
   #tabs>button, #toolbar>button { padding-inline: 3px }

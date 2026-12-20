@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-trajectory",
   "name": "Trajectory",
-  "version": "0.2.0",
-  "description": "Review chats, tool calls and timing by turn in the Orca sidebar. Inspect failures, arguments, results and file changes, or open a DeepSeek Harness v4 log offline.",
+  "version": "0.3.0",
+  "description": "Review Orca chats or DeepSeek Harness v4 logs. Inspect failed calls, compare tool times and see session statistics with common credentials masked.",
   "author": {
     "name": "BruceCheung666",
     "url": "https://github.com/BruceCheung666"
@@ -26,6 +26,11 @@
       "path": "assets/inspect.webp",
       "alt": "The Issues filter and test command arguments beside a successful rerun in the dark offline preview.",
       "caption": "Check the arguments and compare the result with a later run."
+    },
+    {
+      "path": "assets/statistics.webp",
+      "alt": "Session statistics and ranked tool durations beside a failed request with a masked authorization header.",
+      "caption": "Compare tool times and copy results with recognized credentials masked."
     }
   ],
   "engines": {

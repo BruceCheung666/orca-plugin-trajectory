@@ -1,6 +1,29 @@
 // @ts-check
 /** @typedef {(n: number) => string} CountLabel */
 export default {
+  stats: 'Stats',
+  statsTitle: 'Session statistics',
+  refreshStats: 'Refresh statistics',
+  statsError: 'Could not load statistics. Refresh to try again.',
+  snapshot: 'Full chat · Updated',
+  importedStats: 'Full imported session',
+  totalTime: 'Elapsed',
+  totalCalls: 'Tool calls',
+  failureRate: 'Failure rate',
+  /** @type {(success: string, failed: string) => string} */
+  outcomes: (success, failed) => success + ' succeeded · ' + failed + ' failed',
+  /** @type {(n: string) => string} */
+  excluded: n => n + ' excluded from the rate',
+  noOutcomes: 'No confirmed successes or failures yet.',
+  ranking: 'Tools by total time',
+  average: 'Avg',
+  timed: 'Timed',
+  /** @type {(timed: string, calls: string) => string} */
+  rankNote: (timed, calls) => timed + ' of ' + calls + ' timed. Parallel and nested calls can overlap.',
+  elapsedNote: 'Elapsed time includes gaps between recorded events.',
+  noTimes: 'No tool durations recorded.',
+  noCalls: 'No tool calls in this session.',
+  masked: 'Suspected credentials stay masked when copied.',
   appName: 'Trajectory',
   localSessions: 'Local chats',
   localWorkspace: 'Local workspace',

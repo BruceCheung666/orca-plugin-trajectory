@@ -10,6 +10,8 @@ import activate from '../src/worker.mjs'
 import { contextFact, project } from '../src/project.mjs'
 import { organize, chart, selectRows } from '../panel/model.mjs'
 import { parseDSH } from '../panel/import.mjs'
+import { summarize } from '../shared/stats.mjs'
+import { MASK } from '../shared/redact.mjs'
 
 function fixture(t) {
   const path = mkdtempSync(join(tmpdir(), 'test-trajectory-'))
@@ -42,8 +44,9 @@ function fixture(t) {
   chat('s')
   put('u', 1, user)
   const snap = (input = {}) => readJournal(file, here, input)
-  const detail = (id, rest = {}) => readJournal(file, here, {session:'s',epoch:'a',id,...rest},true)
-  return { chat, put, file, db, here, user, snap, detail }
+  const report = (input = {}) => readJournal(file, here, {session:'s',epoch:'a',cleared:0,...input},'stats')
+  const detail = (id, rest = {}) => readJournal(file, here, {session:'s',epoch:'a',id,...rest},'detail')
+  return { chat, put, file, db, here, user, snap, detail, report }
 }
 
 test('工作进程只读宿主提供的本地日志，焦点改变时丢弃已读取的结果', async t => {
@@ -81,6 +84,12 @@ test('工作进程只读宿主提供的本地日志，焦点改变时丢弃已�
   assert.deepEqual(page.sessions.map(row => row.id), ['s'])
   const ref = { scope: page.scope, session: page.session, epoch: page.epoch, cleared: page.sessions[0].cleared }
   const detail = await request('detail', { ...ref, id: 'u' })
+  const report = await request('stats', ref)
+  assert.equal(report.ok, true)
+  assert.equal(report.stats.calls, 0)
+  assert.equal(report.rows, undefined)
+  assert.equal(report.sessions, undefined)
+  assert.equal((await request('stats', { ...ref, session: 'elsewhere' })).code, 'stale')
   assert.equal(detail.input, 'hello')
   assert.equal(detail.record.title, 'User')
   const localized = await request('snapshot', {locale: 'zh-Hant'})
@@ -123,7 +132,7 @@ test('只显示当前工作区与当前代际，排除已遗忘、已清空、�
 })
 
 test('相同序号以子序号和顺序分页，整轮跨页时不会丢失开头和归属', async t => {
-  const { put, snap } = fixture(t)
+  const { put, snap, report } = fixture(t)
   put('turn',2,{kind:'turn',userItemId:'u',startedAt:190,state:'running'})
   for (let i=0;i<244;i++) put('t'+i, 3+Math.floor(i/4), {kind:'tool-call',name:'bash',state:'completed',durationMs:0},
     {turn:'turn',index:Math.floor(i%4/2),ordinal:3+i})
@@ -132,12 +141,16 @@ test('相同序号以子序号和顺序分页，整轮跨页时不会丢失开�
   const c = await snap({session:'s',epoch:'a',before:b.before})
   assert.equal(a.rows.length, 120)
   assert.equal(a.previous.id, 'turn')
+  const { stats } = await report()
+  assert.equal(stats.calls, 244)
+  assert.equal(stats.timed, 244)
   const other = await snap({session:'s', epoch:'a', before:a.before, locale:'zh-TW'})
   assert.equal(other.previous.title, '回合')
   assert.equal(other.rows[0].title, 'bash')
   assert.equal(a.earlier, 1)
   assert.equal(c.before, null)
   const all = [...c.rows,...b.rows,...a.rows]
+  assert.deepEqual(stats, summarize(all))
   assert.deepEqual(all.map(r=>r.id), ['u','turn',...Array.from({length:244},(_,i)=>'t'+i)])
   const { groups } = organize(all)
   assert.equal(groups.length, 1)
@@ -145,6 +158,60 @@ test('相同序号以子序号和顺序分页，整轮跨页时不会丢失开�
   assert.equal(groups[0].rows.at(-1).duration, 0)
   assert.equal(groups[0].head.duration, null)
   assert.equal((await snap({session:'s',epoch:'a',version:a.version})).unchanged,true)
+})
+
+test('统计遵循可见范围，排除普通工具消息、其他代际与旧上下文', async t => {
+  const { put, chat, user, report, db, snap } = fixture(t)
+  const tool = { kind:'tool-call', name:'test', state:'completed', durationMs:120 }
+  chat('other', 'other::/workspace')
+  put('elsewhere', 99, tool, {session:'other'})
+  put('before', 2, tool)
+  put('clear', 3, {kind:'status'}, {clear:1})
+  put('after', 4, user)
+  put('run', 5, tool)
+  put('child', 6, {...tool, state:'completed', outcome:'failure', startedAt:640, completedAt:700, durationMs:null}, {root:0})
+  put('running', 7, {...tool, state:'running'})
+  put('cancel', 8, {...tool, endedAs:'interrupted', durationMs:null})
+  put('message', 9, {kind:'message',role:'tool',state:'failed',blocks:[]})
+  put('old', 300, tool, {epoch:'old'})
+  put('hidden', 301, tool, {hidden:1})
+  put('reasoning', 302, {kind:'message',role:'reasoning'})
+  assert.equal(await report(), null)
+  const ref = {cleared:3}
+  const { stats } = await report(ref)
+  assert.deepEqual(stats, summarize((await snap()).rows))
+  assert.equal(stats.elapsed, 500)
+  assert.equal(stats.calls, 4)
+  assert.equal(stats.failureRate, 0.5)
+  assert.deepEqual(stats.ranked, [{name:'test',total:180,calls:4,timed:2,failed:1}])
+  assert.equal(await report({...ref,epoch:'old'}), null)
+  assert.equal(await report({...ref,session:'other'}), null)
+  db.exec("INSERT INTO agent_session_store_meta VALUES('journal.forgotten-chat:s')")
+  assert.equal(await report(ref), null)
+})
+
+test('脱敏覆盖原生列表、工具参数、压缩结果、差异和流式文本，保留原始数据库', async t => {
+  const { put, db, snap, detail, report, file } = fixture(t)
+  const sample = 'fixture-only-value'
+  const secret = 'API_KEY=' + sample
+  db.prepare("UPDATE agent_session_records SET record_json = json_set(record_json, '$.conversationName', ?, '$.options.model', ?)").run(secret,secret)
+  const bytes = Buffer.from(JSON.stringify('log\n' + secret))
+  const blob = Buffer.concat([Buffer.of(1), zstdCompressSync(bytes)])
+  const output = {head:'',byteLength:Buffer.byteLength('log\n' + secret),stored:{truncated:false,jsonBytes:bytes.length}}
+  put('tool',2,{kind:'tool-call',name:secret,callId:secret,state:'completed',durationMs:9,
+    input:{command:secret,password:sample},output},{blob})
+  put('patch',3,{kind:'diff',path:secret,patch:output},{blob})
+  put('msg',4,{kind:'message',role:'assistant',blocks:[{type:'text',text:'API_'}]})
+  db.prepare("INSERT INTO journal_text_tail VALUES ('s','a','msg',2,?)").run('KEY=' + sample)
+  const original = readFileSync(file)
+  for (const response of [await snap(),await detail('tool'),await detail('patch'),await detail('msg'),await report()]) {
+    assert.ok(!JSON.stringify(response).includes(sample))
+    assert.ok(JSON.stringify(response).includes(MASK))
+  }
+  const tool = await detail('tool')
+  assert.equal(tool.sourceText, 'API_KEY=' + MASK)
+  assert.equal(tool.output, 'log\nAPI_KEY=' + MASK)
+  assert.deepEqual(readFileSync(file),original)
 })
 
 test('恢复已压缩的工具结果、差异和流式文本，损坏的压缩块仅影响自身', async t => {

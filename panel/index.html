@@ -11,6 +11,7 @@
   <header>
     <div class="bar top">
       <span data-icon="folder"></span><strong id="workspace" class="cut"></strong>
+      <button id="stats" data-label="statsTitle" aria-haspopup="dialog" aria-controls="report" hidden><span data-icon="stats"></span><span data-text="stats"></span></button>
       <button id="live" class="live"><i></i><span></span></button>
       <button id="refresh" data-icon="refresh" data-label="refresh" data-hint="refreshTitle"></button>
       <button id="import" data-icon="import" data-label="importFile" data-hint="importTitle"></button>
@@ -78,6 +79,30 @@
     <div id="warning" hidden></div>
     <div id="detail" tabindex="0"></div>
   </aside>
+  <dialog id="report" aria-labelledby="reportTitle">
+    <div class="bar reportHeader">
+      <h2 id="reportTitle" data-text="statsTitle"></h2>
+      <button id="reloadReport" data-icon="refresh" data-label="refreshStats"></button>
+      <button id="closeReport" data-icon="close" data-label="close" data-hint="closeTitle" autofocus></button>
+    </div>
+    <div id="reportBody" tabindex="0">
+      <p id="reportStatus" role="status"></p>
+      <div id="reportData" hidden>
+        <dl class="metrics">
+          <div><dt data-text="totalTime"></dt><dd id="elapsed"></dd></div>
+          <div><dt data-text="totalCalls"></dt><dd id="callCount"></dd></div>
+          <div><dt data-text="failureRate"></dt><dd id="failureRate"></dd></div>
+        </dl>
+        <p id="outcomes"></p>
+        <div class="bar rankHeader">
+          <h3 data-text="ranking"></h3><span id="rankCount"></span>
+        </div>
+        <ol id="ranking"></ol>
+        <p id="rankNote"></p>
+        <p data-text="elapsedNote"></p>
+      </div>
+    </div>
+  </dialog>
   <div id="toast" role="status" hidden></div>
   <script type="module" src="./app.mjs"></script>
 </body>
