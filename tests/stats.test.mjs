@@ -13,9 +13,14 @@ test('The demo ranks by cumulative duration and shows the same time span as the 
   for (const tag of ['en', 'zh-CN', 'zh-TW']) {
     const { t, percent } = presentation(tag)
     const { rows } = parseDSH(text, t)
-    const report = summarize(rows)
+    const report = summarize(rows, 'import')
     assert.deepEqual(report, {
       elapsed: 16700, calls: 3, settled: 3, failed: 1, timed: 3, failureRate: 1 / 3,
+      tokens: {
+        source: 'import', context: null, requests: 4, measured: 4, rated: 4, rate: 0.63,
+        totals: { inputTokens: 2820, outputTokens: 253, cacheReadTokens: 6300, cacheWriteTokens: 880, totalTokens: 10253 },
+        coverage: { inputTokens: 4, outputTokens: 4, cacheReadTokens: 4, cacheWriteTokens: 4, totalTokens: 4 }
+      },
       rankedCount: 2,
       ranked: [
         { name: 'bash', calls: 2, failed: 1, timed: 2, total: 5800 },

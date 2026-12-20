@@ -59,6 +59,13 @@ test('工作区切换后拒绝旧请求，且不调用写入方法', async () =>
   assert(r && typeof r === 'object' && 'code' in r)
   assert.equal(r.code, 'changed')
   assert.deepEqual(host.calls.map(c => c.method), ['workspace.readContext', 'workspace.list'])
+  const ref = { session: '1', scope: 'old', epoch: 'abc', locale: 'zh-CN', cleared: 0, details: true }
+  for (const input of [ref, { ...ref, after: [1, 0, 1], revision: 2 }]) {
+    const page = await w.request('export', input)
+    assert(!page.ok)
+    assert.equal(page.code, 'changed')
+  }
+  assert.equal(host.callsOf('workspace.list').length, 1)
   await w.deactivate()
 })
 

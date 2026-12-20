@@ -26,11 +26,18 @@ function valid(input, action) {
   if (input.version != null && !id(input.version)) return false
   if (input.epoch != null && !id(input.epoch)) return false
   if (input.cleared != null && !Number.isSafeInteger(input.cleared)) return false
-  if (input.before != null && !(Array.isArray(input.before) && input.before.length === 3 &&
-      input.before.every(n => Number.isSafeInteger(n) && n >= 0))) return false
+  const cursor = value => Array.isArray(value) && value.length === 3 &&
+    value.every(n => Number.isSafeInteger(n) && n >= 0)
+  if (input.before != null && !cursor(input.before)) return false
   if (input.session && !input.scope) return false
   if (input.before && !(input.session && input.epoch)) return false
-  if (action === 'stats') return Boolean(input.session && input.epoch && input.cleared != null && !input.before)
+  const bound = Boolean(input.session && input.epoch && input.cleared != null && !input.before)
+  if (action === 'stats') return bound
+  if (action === 'export') {
+    if (!bound || typeof input.details !== 'boolean') return false
+    if (input.after == null) return input.revision == null
+    return cursor(input.after) && Number.isSafeInteger(input.revision) && input.revision >= 0
+  }
   return action !== 'detail' || Boolean(input.session && input.epoch && id(input.id))
 }
 
@@ -64,9 +71,10 @@ export default function activate(orca) {
     }
     if (signal?.aborted || (await context())?.workspaceId !== id) return { ok: false, code: 'changed' }
     if (!data) return { ok: false, code: 'stale' }
+    if (action === 'export') return { ok: true, ...data }
     return { ok: true, scope, workspace: redact(current.displayName), ...data }
   }
-  for (const name of ['snapshot', 'detail', 'stats']) {
+  for (const name of ['snapshot', 'detail', 'stats', 'export']) {
     orca.panels.handle(name, async (input, { signal }) => {
       let response
       try { response = await query(input ?? {}, name, signal) }

@@ -1,6 +1,6 @@
 import { zstdDecompressSync } from 'node:zlib'
 import { resolveLocale } from '../locales/index.mjs'
-import { project, timing } from './project.mjs'
+import { project, timing, turnFacts } from './project.mjs'
 import { preview, redact } from '../shared/redact.mjs'
 import { summarize } from '../shared/stats.mjs'
 
@@ -37,6 +37,7 @@ const visible = `session_id = ? AND epoch = ? AND hidden = 0 AND sequence > ?
   AND (kind IN ('turn','tool-call','diff','status','question','approval')
        OR (kind = 'message' AND message_role IN ('user','assistant','system','tool')))`
 const order = 'sequence DESC, sequence_index DESC, ordinal DESC'
+const ascending = 'sequence, sequence_index, ordinal'
 const cursor = '(sequence, sequence_index, ordinal) < (?, ?, ?)'
 const location = r => [r.sequence, r.sequence_index, r.ordinal]
 
@@ -67,8 +68,13 @@ function readItem(row, tail, selected, detail, t) {
     try { item = JSON.parse(row.payload_json) } catch { /* Render an unreadable row in its own position. */ }
   }
   if (!item?.body) {
-    item = { observedAt: row.at, body: { kind: row.kind, role: row.message_role,
-      name: row.name, state: row.lifecycle_state, durationMs: row.duration } }
+    const [observedAt, agentId, parentAgentId, providerParentRef, producerKind, attempt,
+      callId, contextUsage, name, startedAt, completedAt, durationMs, endedAs, outcome, state, tone,
+      resolution, resolvedAt, userItemId] = row.linkage ? JSON.parse(row.linkage) : []
+    item = { observedAt, agentId, parentAgentId, providerParentRef, producerKind, attempt,
+      body: { kind: row.kind, role: row.message_role, callId, contextUsage, name, userItemId,
+        startedAt, completedAt, durationMs, endedAs, outcome, state: state ?? row.lifecycle_state,
+        tone, resolution: { state: resolution, resolvedAt } } }
     row.oversize = true
   }
   row.detail = detail
@@ -86,24 +92,60 @@ function readItem(row, tail, selected, detail, t) {
 // Only run this scan when the user opens statistics. Iterate over metadata in
 // the same read transaction as session selection, without fetching tool blobs.
 function* sessionEntries(db, bind, t) {
-  const sql = `SELECT kind, lifecycle_state,
+  const sql = `SELECT kind, root, lifecycle_state,
+    CASE WHEN message_role='system' AND length(CAST(payload_json AS BLOB)) <= 131072
+      AND instr(payload_json, '"subagent"') THEN payload_json END AS roster,
     CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,
       '$.observedAt', '$.body.startedAt', '$.body.completedAt', '$.body.durationMs',
       '$.body.endedAs', '$.body.outcome', '$.body.state', '$.body.tone',
-      '$.body.resolution.state', '$.body.resolution.resolvedAt', '$.body.name') END AS fields
-    FROM journal_items WHERE ${visible}`
+      '$.body.resolution.state', '$.body.resolution.resolvedAt', '$.body.name', '$.body.contextUsage') END AS fields
+    FROM journal_items WHERE ${visible} ORDER BY ${ascending}`
   for (const row of db.prepare(sql).iterate(...bind)) {
-    const [at, startedAt, completedAt, durationMs, endedAs, outcome, state, tone, resolution, resolvedAt, name] =
+    if (row.roster) {
+      yield readItem({ ...row, payload_json: row.roster }, null, null, false, t)
+      continue
+    }
+    const [at, startedAt, completedAt, durationMs, endedAs, outcome, state, tone, resolution, resolvedAt, name, context] =
       row.fields ? JSON.parse(row.fields) : []
     const body = { kind: row.kind, startedAt, completedAt, durationMs, endedAs, outcome, tone,
       state: state ?? row.lifecycle_state, resolution: { state: resolution, resolvedAt } }
     const toolCall = row.kind === 'tool-call'
-    yield { ...timing(body, at), toolCall, title: toolCall ? preview(name) || t.toolCall : '' }
+    const facts = row.kind === 'turn' && row.root ? turnFacts(context) : {}
+    yield { ...timing(body, at), kind: row.kind, child: !row.root, ...facts,
+      toolCall, title: toolCall ? preview(name) || t.toolCall : '' }
   }
 }
 
+// Bound each response by serialized size as well as row count. Recheck the
+// journal revision on every page so a concurrent edit cannot splice two chats.
+function exportPage(db, sql, bind, tail, selected, input, t) {
+  if (input.revision != null && input.revision !== selected.version) return null
+  const after = input.after ? ' AND (sequence, sequence_index, ordinal) > (?, ?, ?)' : ''
+  const statement = db.prepare(sql + after + ' ORDER BY ' + ascending + ' LIMIT 251')
+  const entries = []
+  let bytes = 0, next = null
+  for (const row of statement.iterate(input.details ? 2097152 : 131072, ...bind, ...(input.after ?? []))) {
+    if (entries.length === 250) return { entries, next, revision: selected.version }
+    const entry = readItem(row, tail, selected, input.details, t)
+    const item = input.details ? entry : { record: entry }
+    // Source text duplicates the arguments. Raw turn metadata is outside the export.
+    delete item.sourceText
+    if (item.record.kind === 'turn') delete item.output
+    const size = Buffer.byteLength(JSON.stringify(item)) + 1
+    if (bytes + size > 960 * 1024) {
+      if (!next) throw new RangeError('Entry exceeds the panel message limit')
+      return { entries, next, revision: selected.version }
+    }
+    entries.push(item)
+    bytes += size
+    next = location(row)
+  }
+  return { entries, next: null, revision: selected.version }
+}
+
 function snapshot(db, workspace, input, action) {
-  const detail = action === 'detail'
+  const exporting = action === 'export'
+  const detail = action === 'detail' || (exporting && input.details)
   const sessions = db.prepare(sessionsSQL).all(workspace)
   const limited = sessions.length > 100
   if (limited) sessions.pop()
@@ -115,14 +157,16 @@ function snapshot(db, workspace, input, action) {
   const bind = [selected.id, selected.epoch, selected.cleared]
   const { t } = resolveLocale(input.locale)
   if (action === 'stats') return { stats: summarize(sessionEntries(db, bind, t)) }
-  for (const chat of sessions) {
-    chat.title = redact(chat.title).slice(0, 100)
-    chat.model = redact(chat.model).slice(0, 80)
+  if (action === 'snapshot') {
+    for (const chat of sessions) {
+      chat.title = redact(chat.title).slice(0, 100)
+      chat.model = redact(chat.model).slice(0, 80)
+    }
   }
   const before = input.before
   const version = [selected.version, selected.cleared, ...(before ?? [])].join('/')
   const header = { sessions, limited, session: selected.id, epoch: selected.epoch, version }
-  if (!detail && input.session && input.epoch && input.version === version) {
+  if (action === 'snapshot' && input.session && input.epoch && input.version === version) {
     return { ...header, unchanged: true }
   }
 
@@ -131,14 +175,17 @@ function snapshot(db, workspace, input, action) {
     ? 'CASE WHEN length(output_blob) <= 2097153 THEN output_blob END AS output_blob, ' : ''
   const sql = `SELECT ${blob}item_id, sequence, sequence_index, ordinal, revision, root, kind, message_role,
     turn_item_id, lifecycle_state,
-    CASE WHEN length(CAST(payload_json AS BLOB)) <= ? THEN payload_json END AS payload_json,
-    CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.observedAt') END AS at,
-    CASE WHEN json_valid(payload_json) THEN substr(json_extract(payload_json,'$.body.name'),1,160) END AS name,
-    CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.body.durationMs') END AS duration
+    CASE WHEN length(CAST(payload_json AS BLOB)) <= ?1 THEN payload_json END AS payload_json,
+    CASE WHEN length(CAST(payload_json AS BLOB)) > ?1 AND json_valid(payload_json) THEN json_extract(payload_json,
+      '$.observedAt', '$.agentId', '$.parentAgentId', '$.providerParentRef', '$.producerKind', '$.attempt',
+      '$.body.callId', '$.body.contextUsage', '$.body.name', '$.body.startedAt', '$.body.completedAt', '$.body.durationMs',
+      '$.body.endedAs', '$.body.outcome', '$.body.state', '$.body.tone', '$.body.resolution.state',
+      '$.body.resolution.resolvedAt', '$.body.userItemId') END AS linkage
     FROM journal_items WHERE ${visible}`
   const hasTail = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='journal_text_tail'").get()
   const tail = hasTail ? db.prepare(`SELECT substr(text,1,8192) AS text, length(text) > 8192 AS clipped
     FROM journal_text_tail WHERE session_id=? AND epoch=? AND item_id=? AND seq>? ORDER BY seq LIMIT ?`) : null
+  if (exporting) return exportPage(db, sql, bind, tail, selected, input, t)
   if (detail) {
     const r = db.prepare(sql + ' AND item_id=?').get(2097152, ...bind, input.id)
     return r ? readItem(r, tail, selected, true, t) : null
@@ -153,7 +200,7 @@ function snapshot(db, workspace, input, action) {
     WHERE ${visible} AND kind='turn' AND root=1 AND ${cursor}`).get(...bind, ...start).n : 0
   const rows = records.map(r => readItem(r, tail, selected, false, t))
   let previous = null
-  if (earlier && rows[0]?.kind !== 'turn') {
+  if (earlier && (rows[0]?.kind !== 'turn' || rows[0].child)) {
     const prior = db.prepare(sql + " AND kind='turn' AND root=1 AND " + cursor + " ORDER BY " + order + " LIMIT 1")
       .get(131072, ...bind, ...start)
     if (prior && rows.some(r => r.turn === prior.item_id)) previous = readItem(prior, tail, selected, false, t)

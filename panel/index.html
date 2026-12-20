@@ -15,6 +15,7 @@
       <button id="live" class="live"><i></i><span></span></button>
       <button id="refresh" data-icon="refresh" data-label="refresh" data-hint="refreshTitle"></button>
       <button id="import" data-icon="import" data-label="importFile" data-hint="importTitle"></button>
+      <button id="export" data-icon="export" data-label="exportFile" aria-haspopup="dialog" aria-controls="exportDialog" hidden></button>
       <input id="file" type="file" accept=".jsonl,.ndjson" hidden>
     </div>
     <div id="sessionBar" class="bar" hidden>
@@ -29,11 +30,20 @@
     <div id="stat" class="bar">
       <span id="counts"></span><span id="span" class="cut"></span>
     </div>
+    <button id="focusedTrack" class="bar" data-label="clearAgent" hidden>
+      <span id="trackName" class="cut"></span><span id="trackTokens"></span><span data-icon="close"></span>
+    </button>
     <div id="tracks">
       <div id="labels"><span data-text="input"></span><span data-text="assistant"></span><span data-text="tools"></span></div>
       <div id="plot"><canvas id="axis" data-label="axis"></canvas>
         <div id="scale"><span></span><span></span><span></span></div>
       </div>
+    </div>
+    <div id="trackPager" class="bar" hidden>
+      <span data-text="agentTracks"></span>
+      <button id="prevTracks" data-icon="right" data-label="prevTracks"></button>
+      <span id="trackPage"></span>
+      <button id="nextTracks" data-icon="right" data-label="nextTracks"></button>
     </div>
     <div id="tip" role="tooltip" hidden></div>
   </section>
@@ -94,6 +104,13 @@
           <div><dt data-text="failureRate"></dt><dd id="failureRate"></dd></div>
         </dl>
         <p id="outcomes"></p>
+        <section id="tokenReport">
+          <div class="bar rankHeader"><h3 data-text="tokenAnalysis"></h3></div>
+          <p id="usageNote"></p>
+          <dl id="usageFacts"></dl>
+          <p id="usageCoverage" data-text="coverageHint" hidden></p>
+          <p id="rateNote" data-text="cacheFormula" hidden></p>
+        </section>
         <div class="bar rankHeader">
           <h3 data-text="ranking"></h3><span id="rankCount"></span>
         </div>
@@ -101,6 +118,28 @@
         <p id="rankNote"></p>
         <p data-text="elapsedNote"></p>
       </div>
+    </div>
+  </dialog>
+  <dialog id="exportDialog" aria-labelledby="exportTitle">
+    <div class="bar reportHeader">
+      <h2 id="exportTitle" data-text="exportFile"></h2>
+      <button id="closeExport" data-icon="close" data-label="close" data-hint="closeTitle" autofocus></button>
+    </div>
+    <div id="exportBody">
+      <p id="exportScope"></p>
+      <div class="bar exportOptions" role="group" data-label="exportFormat">
+        <button data-format="json" aria-pressed="true">JSON</button>
+        <button data-format="md" aria-pressed="false">Markdown</button>
+      </div>
+      <label class="bar exportDetails"><input id="includeDetails" type="checkbox"><span data-text="includeDetails"></span></label>
+      <p id="exportContent"></p>
+      <details id="previewBox" hidden><summary data-text="exportPreview"></summary><pre id="exportPreview"></pre></details>
+      <p id="exportPrivacy" data-text="exportPrivacy"></p>
+    </div>
+    <div class="bar exportFooter">
+      <span id="exportStatus" role="status"></span>
+      <button id="retryExport" data-text="retry" hidden></button>
+      <button id="saveExport" data-text="saveFile" disabled></button>
     </div>
   </dialog>
   <div id="toast" role="status" hidden></div>

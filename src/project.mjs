@@ -1,25 +1,47 @@
+import { createHash } from 'node:crypto'
+import { responseUsage } from '../shared/usage.mjs'
 import en from '../locales/en.mjs'
 import { formatValue, preview as line, redact } from '../shared/redact.mjs'
 
 // Only fields needed by the view cross from the worker into the panel.
 const string = x => typeof x === 'string' ? x : ''
 const count = x => Number.isFinite(x) && x >= 0 ? x : null
+const tokens = x => Number.isSafeInteger(x) && x >= 0 ? x : null
 const key = x => string(x).slice(0, 256)
 const format = (x, t) => formatValue(x, t.formatFailed)
 
 export function contextFact(usage) {
   const used = usage?.used
-  const limit = count(usage?.window?.tokens)
+  const limit = tokens(usage?.window?.tokens)
   if (used?.kind === 'estimate') {
     const { inputTokens, cacheCreationInputTokens, cacheReadInputTokens } = used.usage ?? {}
     const sizes = [inputTokens, cacheCreationInputTokens, cacheReadInputTokens]
-    if (sizes.every(n => count(n) !== null)) {
-      return { tokens: sizes.reduce((a, b) => a + b, 0), limit, estimate: true }
+    if (sizes.every(n => tokens(n) !== null)) {
+      const total = tokens(inputTokens + cacheCreationInputTokens + cacheReadInputTokens)
+      if (total != null) return { tokens: total, limit, estimate: true }
     }
   }
-  if (used?.kind === 'report') return { tokens: count(used.usedTokens), limit: count(used.windowTokens) ?? limit }
-  if (used?.kind === 'percentage') return { percent: count(used.percentage), limit }
+  if (used?.kind === 'report' && tokens(used.usedTokens) != null) {
+    return { tokens: used.usedTokens, limit: tokens(used.windowTokens) ?? limit }
+  }
+  if (used?.kind === 'percentage' && count(used.percentage) != null) return { percent: count(used.percentage), limit }
   return null
+}
+
+/** Extract only the latest response sample. Window reports are gauges, not bills. */
+export function turnFacts(contextUsage) {
+  const used = contextUsage?.used
+  const facts = { context: contextFact(contextUsage) }
+  const windowSize = tokens(contextUsage?.window?.tokens)
+  if (windowSize != null) facts.contextWindow = windowSize
+  if (used?.kind === 'estimate' && used.usage) facts.usage = responseUsage(used.usage)
+  if (used?.kind === 'unknown') facts.contextReset = true
+  return facts
+}
+
+// Separate internal grouping from display. Two long or masked IDs can look alike.
+function identity(id) {
+  return id ? createHash('sha256').update(id).digest('hex').slice(0, 32) : ''
 }
 
 function stateOf(body) {
@@ -41,7 +63,7 @@ function messageText(b, suffix, t) {
     if (block?.type === 'image-ref') texts.push('[' + t.image + ']')
     if (block?.type === 'tool-call') texts.push('[' + t.toolCall + '] ' + string(block.name))
     if (block?.type === 'tool-result') texts.push(string(block.content) || '[' + t.toolResult + ']')
-    if (block?.type === 'subagent') texts.push('[' + t.agent + '] ' + string(block.name))
+    if (block?.type === 'subagent') texts.push('[' + t.agent + '] ' + string(block.label || block.name))
   }
   return texts.join('\n')
 }
@@ -60,9 +82,27 @@ export function timing(b, observedAt) {
   return { at, duration, state }
 }
 
+// A roster update describes the child, even when the parent wrote the message.
+function agentBlock(body) {
+  if (body.kind !== 'message' || !Array.isArray(body.blocks)) return
+  const runs = body.blocks.filter(b => b?.type === 'subagent' && string(b.id))
+  if (runs.length === 1 && (body.role === 'system' || body.blocks.length === 1)) return runs[0]
+}
+
+function runState(state) {
+  if (state === 'idle') return 'idle'
+  if (state === 'working') return 'running'
+  if (state === 'stopped') return 'interrupted'
+  return stateOf({ state })
+}
+
 export function project(item, row, detailed, tail = '', t = en) {
   const b = item?.body ?? {}
-  const child = !row.root || Boolean(item?.agentId || item?.providerParentRef)
+  const run = agentBlock(b)
+  const background = !run && item?.producerKind === 'background'
+  const agent = string(run?.id ?? item?.agentId)
+  const parentAgent = string(run?.parentId ?? item?.parentAgentId)
+  const child = !row.root || Boolean(agent || item?.providerParentRef)
   const common = {
     id: row.item_id, turn: row.turn_item_id ?? '', seq: row.sequence, rev: row.revision,
     ...timing(b, item?.observedAt), child, kind: 'meta', title: t.entry, preview: ''
@@ -70,6 +110,20 @@ export function project(item, row, detailed, tail = '', t = en) {
   let input = '', output = '', preview = '', code = '', truncated = false
   switch (b.kind) {
     case 'message': {
+      if (run) {
+        common.title = line(run.label || run.name) || t.agent
+        common.agentLabel = common.title
+        common.at = count(run.startedAt) ?? common.at
+        common.state = runState(run.state)
+        const end = count(run.settledAt)
+        if (common.state !== 'running' && common.at != null && end != null && end >= common.at) {
+          common.duration = end - common.at
+        } else common.duration = null
+        if (tokens(run.tokens) != null) common.agentTokens = run.tokens
+        preview = string(run.operation?.toolName) || string(run.lastMessage)
+        if (detailed) output = redact(preview)
+        break
+      }
       const role = b.role
       common.kind = role === 'user' ? 'user' : role === 'assistant' ? 'assistant' : role === 'tool' ? 'tool' : 'meta'
       common.title = ({ user: t.user, assistant: t.assistant, tool: t.toolMessage, meta: t.system })[common.kind]
@@ -83,9 +137,9 @@ export function project(item, row, detailed, tail = '', t = en) {
     case 'turn':
       common.kind = 'turn'
       common.title = t.turn
-      common.turn = row.item_id
+      if (!child) common.turn = row.item_id
       common.opener = key(b.userItemId)
-      common.context = contextFact(b.contextUsage)
+      Object.assign(common, turnFacts(b.contextUsage))
       if (detailed) output = format({
         state: b.state, outcome: b.outcome, requestedAt: b.requestedAt,
         startedAt: b.startedAt, completedAt: b.completedAt, durationMs: b.durationMs,
@@ -141,8 +195,14 @@ export function project(item, row, detailed, tail = '', t = en) {
   if (row.oversize && !preview) preview = t.showDetails
   if (child) {
     common.parent = key(redact(item?.providerParentRef))
-    common.agent = key(redact(item?.agentId))
+    common.agent = key(redact(agent))
+    common.parentAgent = key(redact(parentAgent))
+    common.agentKey = identity(agent)
+    common.parentAgentKey = identity(parentAgent)
+    if (background) common.background = true
+    if (Number.isSafeInteger(item?.attempt) && item.attempt > 1) common.attempt = item.attempt
   }
+  if (row.oversize) common.partial = true
   common.preview = line(preview)
   common.truncated = truncated
   if (detailed) {

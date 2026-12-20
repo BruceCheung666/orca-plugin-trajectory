@@ -12,6 +12,8 @@ import { organize, chart, selectRows } from '../panel/model.mjs'
 import { parseDSH } from '../panel/import.mjs'
 import { summarize } from '../shared/stats.mjs'
 import { MASK } from '../shared/redact.mjs'
+import { buildExport, collectNative } from '../panel/export.mjs'
+import en from '../locales/en.mjs'
 
 function fixture(t) {
   const path = mkdtempSync(join(tmpdir(), 'test-trajectory-'))
@@ -38,7 +40,7 @@ function fixture(t) {
   function put(id, seq, body, opts = {}) {
     item.run(opts.session ?? 's', opts.epoch ?? 'a', id, seq, opts.index ?? 0, opts.ordinal ?? seq,
       1, opts.hidden ?? 0, opts.root ?? 1, opts.turn ?? null, body.state ?? null, opts.clear ?? 0,
-      body.kind, body.role ?? null, JSON.stringify({observedAt:seq * 100, itemId:id, body}), opts.blob ?? null)
+      body.kind, body.role ?? null, JSON.stringify({observedAt:seq * 100, itemId:id, ...opts.linkage, body}), opts.blob ?? null)
   }
   const user = { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }
   chat('s')
@@ -90,6 +92,18 @@ test('工作进程只读宿主提供的本地日志，焦点改变时丢弃已�
   assert.equal(report.rows, undefined)
   assert.equal(report.sessions, undefined)
   assert.equal((await request('stats', { ...ref, session: 'elsewhere' })).code, 'stale')
+  for (const input of [ref, { ...ref, details: 'true' }, { ...ref, details: true, after: [2, 1, 3] },
+    { ...ref, details: true, revision: 1, after: [-1, 0, 1] }, { cleared: 0, details: false }]) {
+    const result = await request('export', input)
+    assert.equal(result.code, 'invalid')
+  }
+  const pageExport = await request('export', { ...ref, details: false })
+  assert.equal(pageExport.ok, true)
+  assert.equal(pageExport.entries[0].record.preview, 'hello')
+  assert.equal(pageExport.entries[0].input, undefined)
+  assert.equal(pageExport.workspace, undefined)
+  assert.equal((await request('export', { ...ref, details: true, epoch: 'old' })).code, 'stale')
+  assert.equal((await request('export', { ...ref, details: true, session: 'elsewhere' })).code, 'stale')
   assert.equal(detail.input, 'hello')
   assert.equal(detail.record.title, 'User')
   const localized = await request('snapshot', {locale: 'zh-Hant'})
@@ -341,4 +355,98 @@ test('导入 v4 后以调用 ID 关联子调用，折叠时搜索仍然可用', 
   assert.equal(selectRows(d,'missing','bad',new Set([parent.turn]),folded).list.length,2)
   assert.throws(()=>parseDSH('{"type":"session","version":5}'),/v4/)
   assert.throws(()=>parseDSH('{"type":"session","version":4}\n{'),/line 2/)
+})
+
+test('Full export paginates by byte size and position without exposing hidden or cleared entries', async t => {
+  const { put, user, file, here, db } = fixture(t)
+  put('clear', 2, { kind: 'status' }, { clear: 1 })
+  put('post', 3, user)
+  put('hidden', 4, user, { hidden: 1 })
+  put('hidden-role', 5, { kind: 'message', role: 'reasoning' })
+  put('other-epoch', 6, user, { epoch: 'other' })
+  const large = 'API_KEY=fictional\n' + '床'.repeat(32000)
+  for (let i = 0; i < 267; i++) {
+    put('call-' + i, 7 + Math.floor(i / 3), { kind: 'tool-call', name: 'read', state: 'completed',
+      input: { command: 'run --token fictional' }, output: { head: i < 15 ? large : 'ok' } },
+      { index: i % 3, ordinal: i + 7 })
+  }
+  const ref = { session: 's', epoch: 'a', cleared: 2 }
+  const original = readFileSync(file)
+  let pages = 0
+  const bridge = { async request(name, input) {
+    const result = await readJournal(file, here, input, name)
+    pages++
+    assert.ok(Buffer.byteLength(JSON.stringify(result)) < 1024 * 1024)
+    return { ok: true, ...result }
+  } }
+  for (const full of [false, true]) {
+    pages = 0
+    const items = await collectNative(bridge, ref, full, new AbortController().signal)
+    assert.ok(pages >= (full ? 3 : 2))
+    assert.deepEqual(items.map(item => item.record.id), ['post', ...Array.from({ length: 267 }, (_, i) => 'call-' + i)])
+    assert.ok(!JSON.stringify(items).includes('fictional'))
+    assert.equal(Boolean(items[1].output), full)
+    assert.equal(buildExport(items, 'native', full, en).stats.calls, 267)
+  }
+  assert.deepEqual(readFileSync(file), original)
+  const first = await readJournal(file, here, { ...ref, details: false }, 'export')
+  const next = { ...ref, details: false, after: first.next, revision: first.revision }
+  db.exec('UPDATE journal_chat_state SET last_sequence=304')
+  assert.equal(await readJournal(file, here, next, 'export'), null)
+  db.exec('UPDATE journal_chat_state SET context_boundary=10')
+  assert.equal(await readJournal(file, here, { ...ref, details: true }, 'export'), null)
+})
+
+test('Native reports, exported entries and timeline agree on turn snapshots and child attribution', async t => {
+  const { put, snap, report, here, file } = fixture(t)
+  const contextUsage = { used: { kind: 'estimate', usage: { inputTokens: 21, cacheReadInputTokens: 70,
+    cacheCreationInputTokens: 9, outputTokens: 8 } } }
+  put('turn', 2, { kind: 'turn', contextUsage, userItemId: 'u', state: 'completed' })
+  put('roster', 3, { kind: 'message', role: 'system', blocks: [{ type: 'text', text: 'fallback' },
+    { type: 'subagent', id: 'a', label: 'Planner', tokens: 88, state: 'completed', startedAt: 300, settledAt: 800 }] }, { turn: 'turn' })
+  put('large', 4, { kind: 'tool-call', name: 'read', state: 'completed', outcome: 'failure',
+    startedAt: 390, completedAt: 610, input: { command: 'x'.repeat(140000) } },
+    { turn: 'turn', root: 0, linkage: { agentId: 'a', attempt: 2 } })
+  const snapshot = await snap()
+  const data = organize(snapshot.rows)
+  assert.equal(data.tracks.size, 1)
+  assert.equal(data.tracks.values().next().value.count, 2)
+  assert.equal(snapshot.rows.at(-1).partial, true)
+  assert.equal(snapshot.rows.at(-1).duration, 220)
+  assert.equal(snapshot.rows.at(-1).state, 'failed')
+  assert.equal(snapshot.rows.at(-1).attempt, 2)
+  const { stats } = await report()
+  assert.equal(stats.elapsed, 700)
+  assert.equal(stats.tokens.rate, 0.7)
+  assert.equal(stats.tokens.totals.totalTokens, 108)
+  const exported = await readJournal(file, here, { session: 's', epoch: 'a', cleared: 0, details: false }, 'export')
+  const document = buildExport(exported.entries, 'native', false, en)
+  assert.deepEqual(document.stats, stats)
+  assert.equal(document.agents[0].tokens, 88)
+  assert.equal(document.entries.at(-1).partial, true)
+})
+
+test('Large entries preserve timing and outcomes across a summary, a detailed export and the report', async t => {
+  const { put, snap, report, here, file } = fixture(t)
+  const pad = 'demo'.repeat(35000)
+  put('turn', 2, { kind: 'turn', state: 'completed', userItemId: 'u', startedAt: 101, completedAt: 801, pad })
+  put('tool', 3, { kind: 'tool-call', state: 'completed', endedAs: 'interrupted',
+    name: 'run', input: { command: pad }, startedAt: 103, completedAt: 698 }, { turn: 'turn' })
+  put('approval', 4, { kind: 'approval', state: 'pending', detail: pad,
+    resolution: { state: 'resolved', resolvedAt: 810 } }, { turn: 'turn' })
+  const stats = (await report()).stats
+  assert.equal(stats.settled, 0)
+  assert.equal(stats.elapsed, 710)
+  assert.equal(stats.ranked[0].total, 595)
+  const { rows } = await snap()
+  assert.deepEqual(summarize(rows), stats)
+  assert.equal(organize(rows).groups.length, 1)
+  for (const details of [false, true]) {
+    const page = await readJournal(file, here, { session: 's', epoch: 'a', cleared: 0, details }, 'export')
+    const result = buildExport(page.entries, 'native', details, en)
+    assert.deepEqual(result.stats, stats)
+    assert.equal(result.entries[0].turn, 1)
+    assert.equal(result.entries[2].durationMs, 595)
+    assert.equal(result.entries[3].durationMs, 410)
+  }
 })

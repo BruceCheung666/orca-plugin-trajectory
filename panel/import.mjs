@@ -1,3 +1,4 @@
+import { readUsage } from '../shared/usage.mjs'
 import en from '../locales/en.mjs'
 import { formatValue, preview as short, redact } from '../shared/redact.mjs'
 
@@ -17,6 +18,16 @@ function content(blocks, t) {
   }).filter(Boolean).join('\n')
 }
 
+// A final message and its stream can carry the same counters. Only take one.
+function attemptUsage(data) {
+  if (data.usage != null) return readUsage(data.usage)
+  if (!Array.isArray(data.stream)) return
+  for (let i = data.stream.length - 1; i >= 0; i--) {
+    const part = data.stream[i]
+    if (part?.type === 'chunk' && part.chunk?.type === 'usage') return readUsage(part.chunk.usage)
+  }
+}
+
 /** Only parser errors have messages intended for display in the panel. */
 export class ImportError extends Error {}
 
@@ -26,6 +37,14 @@ export function parseDSH(text, t = en) {
   const lines = text.trim().split(/\r?\n/)
   if (lines.length > 40000) throw new ImportError(t.tooManyLines)
   let turn = null, step = null, model = '', title = '', total = 0, omitted = 0
+  function settleMissing(request, state) {
+    if (!request || request.matched) return
+    request.matched = true
+    request.state = state
+    request.preview = t.noOutput
+    rows.push(request)
+    details.set(request.id, { record: request, output: t.noOutput })
+  }
   for (const [i, line] of lines.entries()) {
     if (!line.trim()) continue
     let e
@@ -74,11 +93,7 @@ export function parseDSH(text, t = en) {
             if (call.turn === turn.id) call.state = turn.state === 'interrupted' ? 'interrupted' : 'unknown'
           }
           for (const r of requests.values()) {
-            if (r.turn === turn.id && !r.matched) {
-              rows.push(r)
-              details.set(r.id, { record: r, output: t.noOutput })
-              r.state = turn.state === 'interrupted' ? 'interrupted' : 'failed'
-            }
+            if (r.turn === turn.id) settleMissing(r, turn.state === 'interrupted' ? 'interrupted' : 'failed')
           }
         }
         turn = null
@@ -87,8 +102,13 @@ export function parseDSH(text, t = en) {
         requests.clear()
         break
       }
+      case 'llm/retry':
+        settleMissing(requests.get(number(d.step) ?? step), 'failed')
+        break
+      case 'llm/retry-started':
       case 'step/start':
         step = number(d.step)
+        settleMissing(requests.get(step), 'failed')
         requests.set(step, { id: 'step-' + i, kind: 'assistant', title: t.request,
           step, at, seq, turn: turn?.id ?? '', request: ++total, preview: t.waitingOutput, state: 'running' })
         break
@@ -99,18 +119,17 @@ export function parseDSH(text, t = en) {
         add(user ? 'user' : 'meta', user ? t.user : t.context, {}, { input: content(d.content ?? m.content, t) })
         break
       }
+      case 'assistant/attempt':
       case 'assistant/message': {
         const req = requests.get(number(d.step) ?? step)
+        const attempt = e.type === 'assistant/attempt'
         if (req) req.matched = true
-        const answer = content(m.content, t)
-        const usage = {}
-        for (const k of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
-          if (number(d.usage?.[k]) !== null) usage[k] = d.usage[k]
-        }
-        add('assistant', t.assistant, {
-          request: req?.request, at: req?.at ?? at, duration: duration(req?.at, at),
-          state: d.interrupted || m.interrupted ? 'interrupted' : 'done',
-          usage, preview: answer || t.noText
+        const answer = attempt ? '' : content(m.content, t)
+        let state = d.interrupted || m.interrupted ? 'interrupted' : 'done'
+        if (attempt) state = 'unknown'
+        add('assistant', attempt ? t.request : t.assistant, {
+          request: req?.request ?? ++total, at: req?.at ?? at, duration: duration(req?.at, at),
+          state, usage: attemptUsage(d), preview: answer || t.noText
         }, { output: answer })
         break
       }

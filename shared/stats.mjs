@@ -1,5 +1,6 @@
 // @ts-check
-/** @typedef {{at?: number | null, duration?: number | null, state: string, title: string, toolCall?: boolean}} Entry */
+import { tokenMeter } from './usage.mjs'
+/** @typedef {import('./usage.mjs').UsageRow & {at?: number | null, duration?: number | null, state: string, title: string, toolCall?: boolean}} Entry */
 /** @typedef {{name: string, calls: number, timed: number, total: number, failed: number}} Tool */
 
 const LIMIT = 10
@@ -10,14 +11,17 @@ const time = value => value != null && Number.isFinite(value) && value >= 0 && v
  * Count actual calls, including child calls. A tool message or an orphan result
  * has no call of its own. Only explicit success and failure settle the rate.
  * @param {Iterable<Entry>} entries All visible entries in the session.
- * @returns Elapsed wall time, outcome counts and the ten largest cumulative tool times.
+ * @param {'native'|'import'} [source] Native turns carry snapshots, imported messages carry requests.
+ * @returns Elapsed time, call outcomes, ranked tool times and recorded token usage.
  */
-export function summarize(entries) {
+export function summarize(entries, source = 'native') {
+  const meter = tokenMeter(source)
   let start = Infinity, end = -Infinity, calls = 0, failed = 0, settled = 0, timed = 0
   let timestamps = 0
   /** @type {Map<string, Tool>} */
   const tools = new Map()
   for (const entry of entries) {
+    meter.observe(entry)
     const duration = entry.state !== 'running' && time(entry.duration) ? entry.duration : null
     if (time(entry.at)) {
       timestamps += duration == null ? 1 : 2
@@ -49,6 +53,6 @@ export function summarize(entries) {
   return {
     elapsed: timestamps > 1 ? end - start : null,
     calls, failed, settled, timed, failureRate: settled ? failed / settled : null,
-    ranked: ranked.slice(0, LIMIT), rankedCount: ranked.length
+    ranked: ranked.slice(0, LIMIT), rankedCount: ranked.length, tokens: meter.finish()
   }
 }

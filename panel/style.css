@@ -13,6 +13,10 @@
   --bad: #c4414e;
   --live: #af6810;
   --accent: #5266cb;
+  --agent0: #3159c2;
+  --agent1: #aa478e;
+  --agent2: #527920;
+  --agent3: #167b8f;
   --surface: color-mix(in srgb, var(--fg) 3.5%, var(--bg));
   --hover: color-mix(in srgb, var(--fg) 6%, var(--bg));
   --soft: color-mix(in srgb, var(--accent) 10%, var(--bg));
@@ -33,6 +37,10 @@
   --bad: #ff8892;
   --live: #f3b667;
   --accent: #9baeff;
+  --agent0: #9baeff;
+  --agent1: #ef96d2;
+  --agent2: #adde79;
+  --agent3: #72d5de;
 }
 body { display: flex; flex-direction: column; height: 100dvh; margin: 0; overflow: hidden; user-select: none }
 button, input, select { font: inherit; color: inherit; min-width: 0 }
@@ -53,21 +61,39 @@ header { padding: 8px 11px 0 }
 .top { color: var(--sub) }
 #workspace, #fileLabel { flex: 1; margin-left: 3px; font-size: 11px; font-weight: 500 }
 #stats { font-size: 11px; font-weight: 500; color: var(--accent); padding-inline: 5px }
-#report {
+dialog {
   width: min(430px, calc(100% - 20px)); max-width: none; max-height: calc(100dvh - 24px);
   padding: 0; color: var(--fg); background: var(--bg); border: 1px solid var(--line);
   border-radius: 10px; box-shadow: 0 6px 24px #0002; overflow: hidden;
 }
-#report[open] { display: flex; flex-direction: column }
-#report::backdrop { background: #10152245 }
+dialog[open] { display: flex; flex-direction: column }
+dialog::backdrop { background: #10152245 }
 .reportHeader { padding: 9px 6px 8px 13px; border-bottom: 1px solid var(--line); gap: 1px }
-#report h2, #report h3 { margin: 0 auto 0 0; font-size: 13px; font-weight: 500; color: var(--fg) }
+dialog h2, dialog h3 { margin: 0 auto 0 0; font-size: 13px; font-weight: 500; color: var(--fg) }
 #report h3 { font-size: 12px }
-#reportBody {
+#reportBody, #exportBody {
   overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding: 10px 13px 13px;
   user-select: text; font-size: 11px; color: var(--sub); font-variant-numeric: tabular-nums;
 }
-#report p { margin: 0; overflow-wrap: anywhere }
+dialog p { margin: 0; overflow-wrap: anywhere }
+#usageFacts { margin-block: 8px; grid-template-columns: 1fr auto; color: var(--fg); gap: 4px 10px }
+#usageFacts dd { text-align: right; max-width: 13em; overflow-wrap: anywhere }
+#usageFacts dt { overflow-wrap: anywhere }
+#report #usageNote, #report #rateNote { margin-top: 5px }
+.exportOptions { margin: 12px 0; gap: 0; border-radius: 6px; padding: 3px; background: var(--surface) }
+.exportOptions button { flex: 1; font-size: 12px; font-weight: 500 }
+.exportOptions button[aria-pressed=true] { background: var(--bg); box-shadow: 0 1px 3px #0002; font-weight: 500 }
+.exportDetails { cursor: pointer; gap: 7px; color: var(--fg); font-size: 12px }
+.exportDetails input { margin: 0; width: 14px; height: 14px; flex: none; accent-color: var(--accent); cursor: pointer }
+#exportContent { margin: 3px 0 0 21px }
+#exportPrivacy { margin-top: 12px; color: var(--live) }
+#previewBox { margin-top: 12px }
+#previewBox summary { color: var(--accent); cursor: pointer }
+#exportPreview { max-height: 28dvh; overflow: auto; color: var(--fg); padding: 6px 9px; border-radius: 5px; margin-top: 5px; background: var(--surface); scrollbar-width: thin }
+.exportFooter { border-top: 1px solid var(--line); padding: 9px 12px; gap: 6px; flex-wrap: wrap }
+#exportStatus { flex: 1 1 90px; overflow-wrap: anywhere; color: var(--sub); font-size: 11px }
+#saveExport { color: var(--accent); font-weight: 500; background: var(--soft); padding: 4px 11px }
+#saveExport:enabled:hover { background: color-mix(in srgb, var(--accent) 18%, var(--bg)) }
 .metrics {
   grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; padding: 10px 0; margin: 8px 0;
   background: var(--surface); border-radius: 6px; text-align: center; font-size: 11px;
@@ -109,12 +135,22 @@ option { color: var(--fg); background: var(--bg) }
 #counts b { color: var(--fg); font-weight: 600; font-variant-numeric: tabular-nums }
 #counts .danger, #counts .danger b, .failed, .interrupted, .unknown { color: var(--bad) !important }
 #span { flex: none; max-width: 45%; font-size: 10.5px; font-variant-numeric: tabular-nums }
+#focusedTrack { width: 100%; padding: 2px 5px; margin-bottom: 4px; min-height: 21px; font-size: 11px; color: var(--accent); background: var(--soft) }
+#focusedTrack:hover { background: var(--hover) }
+#trackName { text-align: left; font-weight: 600; flex: 1 }
+#trackTokens { font-size: 10px; font-variant-numeric: tabular-nums }
 #tracks { display: grid; grid-template-columns: max-content minmax(0, 1fr); column-gap: 8px; margin-right: 2px }
-#labels { display: grid; grid-template-rows: repeat(3, 18px); color: var(--sub); font-size: 10.5px; line-height: 18px }
-#labels span { display: flex; align-items: center; gap: 4px }
-#labels span::before { content: ''; width: 3px; height: 9px; border-radius: 2px; background: var(--user) }
+#labels { display: grid; grid-auto-rows: 18px; color: var(--sub); font-size: 10.5px; line-height: 18px }
+#labels span, .agentLane { display: flex; align-items: center; gap: 4px }
+#labels span::before, .agentLane::before { content: ''; width: 3px; height: 9px; border-radius: 2px; background: var(--user) }
 #labels span:nth-child(2)::before { background: var(--bot) }
 #labels span:nth-child(3)::before { background: var(--tool) }
+#labels .agentLane { justify-content: flex-start; min-height: 18px; padding: 0 4px 0 0; font-size: inherit; font-weight: 500 }
+.agentLane::before { background: var(--track) }
+#trackPager { gap: 6px; margin-top: 3px; color: var(--sub); font-size: 10.5px; font-variant-numeric: tabular-nums }
+#trackPager span:first-child { flex: 1 }
+#trackPager button { min-height: 21px; padding: 2px }
+#prevTracks svg { transform: rotate(180deg) }
 #axis { display: block; width: 100%; height: 54px; cursor: crosshair; touch-action: manipulation }
 #scale { display: flex; flex-wrap: wrap; justify-content: space-between; font: 10px/16px var(--mono); color: var(--sub) }
 #tip, #toast {
@@ -193,7 +229,7 @@ dt { color: var(--sub) }
 dd { margin: 0; font-variant-numeric: tabular-nums }
 @media (max-width: 330px) {
   header, #overview { padding-inline: 8px }
-  #reportBody { padding-inline: 10px }
+  #reportBody, #exportBody { padding-inline: 10px }
   .reportHeader { padding-left: 10px }
   .metrics dd { font-size: 12px }
   #counts { gap: 2px 6px }
@@ -203,24 +239,28 @@ dd { margin: 0; font-variant-numeric: tabular-nums }
   .row .bar { gap: 4px }
 }
 @media (max-width: 360px) {
+  #stats [data-text] { display: none }
+  .top { gap: 2px }
   .filters button, #parts button { padding-inline: 5px }
   .group .groupBtn small { display: none }
   .group .flag + .tag { display: none }
 }
 @media (max-width: 300px) {
-  #stats [data-text] { display: none }
   .top button { padding-inline: 3px }
   #tabs, #toolbar { padding-inline: 5px }
   .filters button, #parts button { padding-inline: 4px; font-size: 11px }
   #tabs>button, #toolbar>button { padding-inline: 3px }
 }
+@media (max-height: 720px) {
+  body.inspecting #overview:has(.agentLane) :is(#tracks, #trackPager) { display: none }
+}
 @media (max-height: 560px) {
   #overview { padding-block: 3px }
-  #overview:has(~ #inspector:not([hidden])) #tracks { display: none }
+  body.inspecting #tracks, body.inspecting #trackPager { display: none }
   #stat { margin-bottom: 1px }
   #inspector { height: 49% }
 }
 @media (max-height: 365px) {
-  #overview { display: none }
+  #overview:not(:has(#focusedTrack:not([hidden]))), #tracks, #trackPager { display: none }
   #inspector { position: fixed; inset: 0; height: 100% }
 }

@@ -1,9 +1,11 @@
 import { icon, icons } from './icons.mjs'
-import { bad, organize, selectRows, chart } from './model.mjs'
+import { bad, organize, selectRows, chart, agentKey, chartPage, pageOf } from './model.mjs'
 import { ImportError, MAX_BYTES, parseDSH } from './import.mjs'
 import { presentation, translateDocument } from './i18n.mjs'
 import { MASK, redact } from '../shared/redact.mjs'
 import { summarize } from '../shared/stats.mjs'
+import { usageSummary, usageFacts } from './usage.mjs'
+import { exportDialog } from './export-dialog.mjs'
 
 const hostLanguage = () => window.orca ? window.orca.locale : navigator.language
 let hostTag = hostLanguage()
@@ -11,7 +13,10 @@ let language = presentation(hostTag)
 let { t } = language
 
 const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(e => [e.id, e]))
+const exporter = exportDialog(ui, toast)
+let axis = chart([])
 const s = {
+  agent: '', trackPage: 0,
   rows: [], sessions: [], scope: '', session: '', epoch: '', version: '', before: null,
   earlier: 0, previous: null, imported: null, query: '', filter: 'all', folded: new Set(),
   hidden: new Set(), active: null, detail: null, part: 'output', wrap: true, follow: true,
@@ -89,7 +94,11 @@ function setListHeight() {
 }
 function rebuild(tail = false) {
   data = organize(s.rows, s.earlier, s.previous, t)
-  view = selectRows(data, s.query, s.filter, s.folded, s.hidden, t)
+  const focused = data.tracks.get(s.agent)
+  if (focused) s.trackPage = pageOf(focused)
+  else s.agent = ''
+  view = selectRows(data, s.query, s.filter, s.folded, s.hidden, t, s.agent)
+  axis = chart(data.events, s.rows, data.tracks)
   if (s.active && !view.list.some(item => (item.row ?? item.group?.head)?.id === s.active)) closeDetail()
   else if (s.active) rebuildDetailButtons()
   setListHeight()
@@ -101,20 +110,27 @@ function rebuild(tail = false) {
   ui.matches.textContent = s.query ? t.matches(view.shown.length) : ''
   ui.overview.hidden = !s.rows.length
   ui.stats.hidden = !s.rows.length
+  ui.export.hidden = !s.rows.length
   ui.toolbar.hidden = !s.rows.length
-  ui.latest.hidden = Boolean(s.imported || s.active || s.query || s.filter !== 'all') || (s.follow && !s.pending)
+  ui.latest.hidden = Boolean(s.imported || s.active || s.query || s.agent || s.filter !== 'all') || (s.follow && !s.pending)
   ui.latest.lastChild.textContent = s.pending ? t.pending : t.latest
   renderStats()
+  renderChart()
   if (tail) {
     s.follow = true
     ui.feed.scrollTop = ui.feed.scrollHeight
     ui.latest.hidden = true
   }
   renderWindow()
-  renderChart()
 }
 
 function renderStats() {
+  const track = data.tracks.get(s.agent)
+  ui.stat.hidden = Boolean(track)
+  ui.focusedTrack.hidden = !track
+  ui.trackName.textContent = track ? [track.name, track.label].filter(Boolean).join(' · ') : ''
+  ui.trackTokens.textContent = track?.tokens == null ? '' : t.agentTokens + ' ' + language.number(track.tokens)
+  labelButton(ui.focusedTrack, track ? t.clearAgent + ' · ' + trackDescription(track) : t.clearAgent)
   ui.counts.replaceChildren()
   const add = (count, unit, cls = '') => {
     const item = el('span', cls)
@@ -126,7 +142,6 @@ function renderStats() {
   const issues = data.events.filter(bad).length
   if (issues) add(issues, t.issueUnit, 'danger')
   ui.counts.title = t.loadedStats
-  const axis = chart(data.events, s.rows)
   ui.span.textContent = axis.timed ? language.elapsed(axis.end - axis.start) : t.entries(data.events.length)
   ui.span.title = axis.timed ? t.timeSpan : t.byOrder
 }
@@ -142,6 +157,12 @@ function renderReport(stats) {
   ui.outcomes.hidden = calls === 0
   ui.outcomes.textContent = settled ? t.outcomes(number(settled - failed), number(failed)) : t.noOutcomes
   if (settled && calls > settled) ui.outcomes.append(' · ' + t.excluded(number(calls - settled)))
+  const report = usageSummary(stats.tokens, language)
+  ui.usageNote.textContent = report.note
+  ui.usageFacts.replaceChildren()
+  for (const [key, value] of report.facts) ui.usageFacts.append(el('dt', '', key), el('dd', '', value))
+  ui.usageCoverage.hidden = !report.partial
+  ui.rateNote.hidden = stats.tokens.rate == null
   ui.rankCount.textContent = rankedCount > ranked.length ? number(ranked.length) + ' / ' + number(rankedCount) : ''
   ui.ranking.replaceChildren(...ranked.map((tool, index) => {
     const row = el('li'), head = el('div', 'bar rankLine')
@@ -169,7 +190,9 @@ function closeReport() {
   statsRequest?.abort()
   if (ui.report.open) ui.report.close()
   ui.reportData.hidden = true
+  for (const field of [ui.reportStatus, ui.elapsed, ui.callCount, ui.failureRate, ui.outcomes, ui.usageNote, ui.rankCount, ui.rankNote]) field.textContent = ''
   ui.ranking.replaceChildren()
+  ui.usageFacts.replaceChildren()
 }
 
 async function openReport() {
@@ -177,13 +200,14 @@ async function openReport() {
   const controller = statsRequest = new AbortController()
   ui.reloadReport.hidden = Boolean(s.imported)
   ui.reloadReport.disabled = true
+  ui.reportData.hidden = true
   ui.reportStatus.textContent = t.loading
   if (!ui.report.open) {
     ui.report.showModal()
     ui.reportBody.scrollTop = 0
   }
   try {
-    if (s.imported) return renderReport(summarize(s.rows))
+    if (s.imported) return renderReport(summarize(s.rows, 'import'))
     const result = await orca.plugin.request('stats', sessionRef(), { signal: controller.signal, timeoutMs: 15000 })
     if (controller.signal.aborted) return
     if (!result.ok) {
@@ -199,6 +223,7 @@ async function openReport() {
     if (!controller.signal.aborted) ui.reloadReport.disabled = false
   }
 }
+ui.export.onclick = () => exporter.open({ language, imported: s.imported, ref: sessionRef() })
 ui.stats.onclick = ui.reloadReport.onclick = () => void openReport()
 ui.closeReport.onclick = closeReport
 ui.report.oncancel = event => { event.preventDefault(); closeReport() }
@@ -243,7 +268,9 @@ function renderWindow() {
       e.dataset.row = r.id
       const glyph = el('span', 'glyph')
       glyph.append(icon(r.kind))
-      const role = r.parentId ? t.child : t.agent
+      const track = data.tracks.get(agentKey(r))
+      let role = track?.name || t.child
+      if (r.background) role = t.background
       const label = [r.title, r.child && role, t[r.state], r.preview].filter(Boolean).join(' · ')
       const b = button(label, r.kind, () => select(r.id))
       b.className = 'record'
@@ -296,9 +323,55 @@ function jump(id) {
 }
 
 let plot = { points: [], width: 0 }
+function chooseAgent(key, page) {
+  s.agent = key
+  s.trackPage = page
+  s.follow = false
+  rebuild()
+  ui.feed.scrollTop = 0
+}
+ui.focusedTrack.onclick = () => chooseAgent('', s.trackPage)
+ui.prevTracks.onclick = () => chooseAgent('', s.trackPage - 1)
+ui.nextTracks.onclick = () => chooseAgent('', s.trackPage + 1)
+
+function trackDescription(track) {
+  const parent = data.tracks.get(track.parent)
+  const label = [track.name, track.label, parent && t.parentAgent + ' · ' + parent.name,
+    t.entries(track.count), track.tokens != null && t.agentTokens + ' ' + language.number(track.tokens)]
+  return label.filter(Boolean).join(' · ')
+}
+
+function renderTracks(page) {
+  ui.trackPager.hidden = page.pages < 2
+  ui.prevTracks.disabled = page.current === 0
+  ui.nextTracks.disabled = page.current + 1 === page.pages
+  ui.trackPage.textContent = (page.current + 1) + ' / ' + page.pages
+  const old = [...ui.labels.querySelectorAll('button')]
+  for (const [index, track] of page.visible.entries()) {
+    const b = old[index] || el('button', 'agentLane')
+    if (!old[index]) ui.labels.append(b)
+    const active = track.key === s.agent
+    const description = trackDescription(track)
+    const name = active ? t.clearAgent : t.focusAgent
+    labelButton(b, name + ' · ' + description)
+    b.setAttribute('aria-pressed', String(active))
+    b.style.setProperty('--track', 'var(--agent' + track.index % 4 + ')')
+    b.textContent = track.name
+    b.onclick = () => chooseAgent(active ? '' : track.key, page.current)
+  }
+  for (const b of old.slice(page.visible.length)) b.remove()
+}
+
 function renderChart() {
-  const canvas = ui.axis, width = canvas.clientWidth, height = 54
-  if (!width || ui.overview.hidden) return
+  ui.tip.hidden = true
+  if (ui.overview.hidden) return
+  const matches = view.searching ? new Set(view.shown.map(row => row.id)) : null
+  const page = chartPage(axis.points, data.tracks, s.trackPage, matches)
+  s.trackPage = page.current
+  renderTracks(page)
+  const canvas = ui.axis, width = canvas.clientWidth, height = (3 + page.visible.length) * 18
+  if (!width) return
+  canvas.style.height = height + 'px'
   const scale = devicePixelRatio || 1
   canvas.width = Math.round(width * scale)
   canvas.height = height * scale
@@ -307,24 +380,20 @@ function renderChart() {
   const style = getComputedStyle(document.documentElement)
   const colors = { lane0: style.getPropertyValue('--user'), lane1: style.getPropertyValue('--bot'),
     lane2: style.getPropertyValue('--tool'), bad: style.getPropertyValue('--bad'), live: style.getPropertyValue('--live') }
+  for (let n = 0; n < 4; n++) colors['agent' + n] = style.getPropertyValue('--agent' + n)
   ctx.strokeStyle = style.getPropertyValue('--rule')
   ctx.lineWidth = 1
   for (let n = 0; n <= 4; n++) {
     const x = Math.round(2 + (width - 4) * n / 4) + .5
     ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke()
   }
-  const axis = chart(data.events, s.rows)
-  plot = { points: axis.points, width }
-  if (view.searching) {
-    const matches = new Set(view.shown.map(row => row.id))
-    plot.points = axis.points.filter(point => matches.has(point.id))
-  }
+  plot = { points: page.markers, width }
   for (const p of plot.points) {
     const x = 2 + p.x * (width - 5), y = p.lane * 18 + 5
     ctx.fillStyle = colors[p.color]
-    ctx.globalAlpha = p.id === s.active ? 1 : .7
+    ctx.globalAlpha = p.id === s.active ? 1 : p.run ? .45 : .8
     ctx.beginPath()
-    ctx.roundRect(Math.min(x, width - 3), y, Math.max(2, Math.min(p.w * (width - 5), width - x)), 8, 2)
+    ctx.roundRect(Math.min(x, width - 3), y + (p.run ? 1 : 0), Math.max(2, Math.min(p.w * (width - 5), width - x)), p.run ? 6 : 8, 2)
     ctx.fill()
     if (p.id === s.active) {
       ctx.globalAlpha = 1
@@ -352,12 +421,15 @@ function nearest(event) {
     const left = 2 + p.x * (plot.width - 5)
     return Math.max(0, left - x, x - left - Math.max(2, p.w * (plot.width - 5)))
   }
-  return lane.sort((a, b) => distance(a) - distance(b))[0]
+  // A child tool can overlap the agent's whole run. Prefer its more precise marker.
+  return lane.sort((a, b) => distance(a) - distance(b) || a.w - b.w)[0]
 }
 ui.axis.onpointermove = e => {
   const p = nearest(e), r = p && data.lookup.get(p.id)
   if (!r) { ui.tip.hidden = true; return }
-  ui.tip.textContent = r.title + ' · ' + (t[r.state] || t.entry) + '\n' + language.time(r.at) + (r.duration != null ? ' · ' + language.elapsed(r.duration) : '')
+  const track = data.tracks.get(agentKey(r))
+  const prefix = track ? track.name + ' · ' : ''
+  ui.tip.textContent = prefix + r.title + ' · ' + (t[r.state] || t.entry) + '\n' + language.time(r.at) + (r.duration != null ? ' · ' + language.elapsed(r.duration) : '')
   ui.tip.hidden = false
   ui.tip.style.left = Math.max(8, Math.min(e.clientX - 30, innerWidth - ui.tip.offsetWidth - 8)) + 'px'
   ui.tip.style.top = Math.min(e.clientY + 14, innerHeight - ui.tip.offsetHeight - 8) + 'px'
@@ -391,6 +463,8 @@ function commit(snapshot, tail) {
   const changed = s.session !== snapshot.session || s.epoch !== snapshot.epoch || wasCleared(snapshot)
   if (changed) {
     closeReport()
+    exporter.close()
+    s.agent = ''; s.trackPage = 0
     s.folded.clear(); s.hidden.clear(); closeDetail()
     s.before = null
   }
@@ -459,12 +533,12 @@ async function refresh(force = false, initial = false) {
       s.failed = false
       return
     }
-    if (!force && !initial && (!s.follow || s.active || s.query || s.filter !== 'all') && s.session === result.session && s.epoch === result.epoch) {
+    if (!force && !initial && (!s.follow || s.active || s.query || s.agent || s.filter !== 'all') && s.session === result.session && s.epoch === result.epoch) {
       const old = s.active && data.lookup.get(s.active)
       const updated = result.rows?.find(r => r.id === s.active)
       if (old && updated && (old.rev !== updated.rev || old.state === 'running')) void select(s.active, true)
       s.pending = result
-      ui.latest.hidden = Boolean(s.active || s.query || s.filter !== 'all')
+      ui.latest.hidden = Boolean(s.active || s.query || s.agent || s.filter !== 'all')
       ui.latest.lastChild.textContent = t.pending
       return
     }
@@ -526,12 +600,15 @@ function closeDetail() {
   detailRequest?.abort()
   s.active = null; s.detail = null
   ui.inspector.hidden = true
-  ui.latest.hidden = Boolean(s.imported || s.query || s.filter !== 'all') || (s.follow && !s.pending)
+  document.body.classList.remove('inspecting')
+  ui.latest.hidden = Boolean(s.imported || s.query || s.agent || s.filter !== 'all') || (s.follow && !s.pending)
   document.body.classList.remove('big')
   ui.expand.replaceChildren(icon('expand'))
   labelButton(ui.expand, t.expand)
   ui.detail.replaceChildren()
   ui.parts.replaceChildren()
+  ui.warning.textContent = ''
+  ui.warning.hidden = true
   ui.name.textContent = ''
   ui.name.removeAttribute('title')
   rebuildDetailButtons()
@@ -543,7 +620,10 @@ async function select(id, updating = false) {
   detailRequest?.abort()
   const controller = detailRequest = new AbortController(), generation = ++detailGeneration
   s.active = id
+  const track = data.tracks.get(agentKey(row))
+  if (track) s.trackPage = pageOf(track)
   ui.inspector.hidden = false
+  document.body.classList.add('inspecting')
   ui.latest.hidden = true
   if (!updating) reveal(id)
   ui.kind.replaceChildren(icon(row.kind))
@@ -635,13 +715,19 @@ function renderDetail() {
     if (r.exitCode != null) facts.push([t.exitCode, r.exitCode])
     if (r.bytes != null) facts.push([t.bytes, t.byteCount(r.bytes, language.number(r.bytes))])
     if (r.call) facts.push([t.callId, r.call])
-    if (r.child) facts.push([t.relation, r.parent ? t.child : t.agent])
+    const track = data.tracks.get(agentKey(r))
+    if (track) facts.push([t.agentTrack, trackDescription(track)])
+    if (r.background) facts.push([t.relation, t.background])
+    else if (r.child) facts.push([t.relation, track ? t.agent : t.child])
+    if (r.parentAgent && !data.tracks.has(track?.parent)) facts.push([t.parentAgent, r.parentAgent])
+    if (r.attempt) facts.push([t.runNumber, r.attempt])
     if (r.parent) facts.push([t.parentId, r.parent])
     if (r.agent) facts.push([t.agentId, r.agent])
     const ctx = language.contextLabel(r.context)
     if (ctx) facts.push([t.usage, ctx])
-    for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
-      if (r.usage?.[key] != null) facts.push([t[key], language.number(r.usage[key])])
+    if (r.usage) {
+      if (r.kind === 'turn') facts.push([t.tokenAnalysis, t.responseSample])
+      facts.push(...usageFacts(r.usage, language))
     }
     const list = el('dl')
     for (const [k, value] of facts) list.append(el('dt', '', k), el('dd', '', value))
@@ -660,6 +746,8 @@ function move(delta) {
 
 function reset() {
   closeReport()
+  exporter.close()
+  s.agent = ''; s.trackPage = 0
   request?.abort(); detailRequest?.abort()
   refreshGeneration++; s.page++; clearTimeout(timer); clearTimeout(toastTimer)
   ui.toast.hidden = true
@@ -678,6 +766,9 @@ function reset() {
   delete ui.sessions.dataset.signature
   ui.tip.hidden = true
   ui.refresh.disabled = false
+  ui.labels.querySelectorAll('button').forEach(button => button.remove())
+  ui.trackPager.hidden = true
+  plot = { points: [], width: 0 }
 }
 ui.older.onclick = () => void older()
 ui.live.onclick = () => {
@@ -709,8 +800,8 @@ ui.feed.addEventListener('scroll', () => {
   if (frame) return
   frame = requestAnimationFrame(() => {
     frame = 0
-    s.follow = !s.query && s.filter === 'all' && ui.feed.scrollHeight - ui.feed.scrollTop - ui.feed.clientHeight < 45
-    ui.latest.hidden = Boolean(s.imported || s.active || s.query || s.filter !== 'all') || (s.follow && !s.pending)
+    s.follow = !s.query && !s.agent && s.filter === 'all' && ui.feed.scrollHeight - ui.feed.scrollTop - ui.feed.clientHeight < 45
+    ui.latest.hidden = Boolean(s.imported || s.active || s.query || s.agent || s.filter !== 'all') || (s.follow && !s.pending)
     renderWindow()
   })
 }, { passive: true })
@@ -796,11 +887,12 @@ ui.local.onclick = () => {
   void refresh(true, true)
 }
 document.addEventListener('keydown', event => {
-  if (ui.report.open) return
+  if (ui.report.open || ui.exportDialog.open) return
   const input = /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)
   if (event.key === 'Escape') {
     if (!ui.inspector.hidden) { closeDetail(); ui.feed.focus() }
     else if (!ui.searchbar.hidden) ui.clear.click()
+    else if (s.agent) chooseAgent('', s.trackPage)
     return
   }
   if (input || event.metaKey || event.ctrlKey || event.altKey) return
@@ -819,6 +911,7 @@ function syncLanguage() {
   language = next
   t = next.t
   closeReport()
+  exporter.close()
   translateDocument(document, language)
   liveButton()
   labelButton(ui.expand, document.body.classList.contains('big') ? t.shrink : t.expand)
@@ -864,6 +957,6 @@ if (window.orca?.on) orca.on('workspace.changed', ({ context }) => {
   reset(); empty(t.reading)
   void refresh(true, true)
 })
-window.addEventListener('pagehide', () => { closeReport(); request?.abort(); detailRequest?.abort(); clearTimeout(timer); resize.disconnect() })
+window.addEventListener('pagehide', () => { closeReport(); exporter.close(); request?.abort(); detailRequest?.abort(); clearTimeout(timer); resize.disconnect() })
 liveButton()
 void refresh(true, true)
