@@ -7,22 +7,11 @@ import { phases } from './model.mjs'
 
 export const laneHeight = 18
 
-/** @param {Point} p @param {number} width */
-function box(p, width) {
-  const x = Math.min(2 + p.x * (width - 5), width - 3)
-  const y = p.lane * laneHeight + (p.band ? (p.band === 1 ? 3 : 10) : p.run ? 6 : 5)
-  return { x, y, w: Math.max(2, Math.min(p.w * (width - 5), width - x)), h: p.band ? 5 : p.run ? 6 : 8 }
-}
-
-/** Paint a shared wall clock, including visible breaks wherever gaps were folded.
- * @param {HTMLCanvasElement} canvas @param {Axis} axis @param {Page} page
- * @param {string | null} active @param {Point | null} focused
- */
-export function drawPlot(canvas, axis, page, active, focused) {
-  const width = canvas.clientWidth, height = (phases.length + page.visible.length) * laneHeight
+/** @param {HTMLCanvasElement} canvas @param {number} height */
+function painter(canvas, height) {
+  const width = canvas.clientWidth
   const ctx = canvas.getContext('2d')
-  if (!ctx || !width) return
-  canvas.style.height = height + 'px'
+  if (!ctx || !width || !height) return null
   const scale = devicePixelRatio || 1
   canvas.width = Math.round(width * scale)
   canvas.height = Math.round(height * scale)
@@ -32,6 +21,42 @@ export function drawPlot(canvas, axis, page, active, focused) {
   const color = name => style.getPropertyValue('--' + name)
   const colors = new Map([...phases, 'bad', 'live', 'agent0', 'agent1', 'agent2', 'agent3']
     .map(name => [name, color(name)]))
+  return { ctx, width, color, colors }
+}
+
+/** Draw all loaded tracks by phase, independent of the current filter or agent page.
+ * @param {HTMLCanvasElement} canvas @param {Axis} axis */
+export function drawMinimap(canvas, axis) {
+  const height = canvas.clientHeight
+  const paint = painter(canvas, height)
+  if (!paint) return
+  const { ctx, width, colors, color } = paint
+  const step = (height - 4) / phases.length
+  for (const p of axis.points) {
+    const y = 2 + Math.floor(phases.indexOf(p.phase) * step)
+    ctx.fillStyle = colors.get(p.color) ?? color('sub')
+    ctx.globalAlpha = p.id ? .85 : .35
+    ctx.fillRect(p.x * (width - 1), y, Math.max(1, p.w * (width - 1)), Math.max(1, Math.floor(step - 1)))
+  }
+}
+
+/** @param {Point} p @param {number} width */
+function box(p, width) {
+  const x = Math.min(2 + p.x * (width - 5), width - 3)
+  const y = p.lane * laneHeight + (p.band ? (p.band === 1 ? 3 : 10) : p.run ? 6 : 5)
+  return { x, y, w: Math.max(2, Math.min(p.w * (width - 5), width - x)), h: p.band ? 5 : p.run ? 6 : 8 }
+}
+
+/** Paint a shared wall clock, including visible breaks wherever gaps were folded.
+ * @param {HTMLCanvasElement} canvas @param {Pick<Axis,'folded'|'breaks'>} axis @param {Page} page
+ * @param {string | null} active @param {Point | null} focused
+ */
+export function drawPlot(canvas, axis, page, active, focused) {
+  const height = (phases.length + page.visible.length) * laneHeight
+  if (canvas.style.height !== height + 'px') canvas.style.height = height + 'px'
+  const paint = painter(canvas, height)
+  if (!paint) return
+  const { ctx, width, colors, color } = paint
   ctx.strokeStyle = color('rule')
   for (let n = 0; n <= 4; n++) {
     const x = Math.round(2 + (width - 4) * n / 4) + .5
@@ -100,4 +125,19 @@ export function hitTest(points, width, x, y) {
     }
   }
   return best
+}
+
+/** Allow a whole bar to be selected even when its ends lie between screen pixels.
+ * @param {Point | undefined} point Marker under the pointer in the current view.
+ * @param {number} width Plot width in CSS pixels.
+ * @param {number} fraction Cursor position on the visible scale.
+ * @returns The closest edge within two pixels, preserving free selection on dense tracks.
+ */
+export function snapEdge(point, width, fraction) {
+  const span = width - 5
+  if (!point?.id || point.w * span < 8 || fraction <= 0 || fraction >= 1) return fraction
+  const end = point.x + point.w
+  if (Math.abs(fraction - point.x) * span <= 2) return point.x
+  if (Math.abs(fraction - end) * span <= 2) return end
+  return fraction
 }

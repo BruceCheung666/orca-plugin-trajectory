@@ -2,8 +2,8 @@
   "manifestVersion": 2,
   "id": "agent-trajectory",
   "name": "Trajectory",
-  "version": "0.5.1",
-  "description": "See where time goes in Orca chats and DeepSeek Harness v4 logs. Collapse gaps, follow subagents, check token usage and export masked reports.",
+  "version": "0.6.0",
+  "description": "Zoom into Orca chats and DeepSeek Harness v4 logs. Select a time range, compare waits and tool runs, follow subagents and export masked reports.",
   "author": {
     "name": "BruceCheung666",
     "url": "https://github.com/BruceCheung666"
@@ -34,13 +34,18 @@
     },
     {
       "path": "assets/analysis.webp",
-      "alt": "Three subagents share the time scale of a checkout investigation. A Markdown preview shows the latest response and cache usage.",
+      "alt": "Three subagents share the time scale of a checkout investigation. A Markdown export preview shows tool counts and a breakdown of active time.",
       "caption": "Follow work across subagents and export a JSON or Markdown report."
     },
     {
       "path": "assets/timing.webp",
       "alt": "A collapsed gap between two turns and a time breakdown for the remaining 45 seconds of activity.",
       "caption": "Separate response waits, assistant output, tool runs and approvals."
+    },
+    {
+      "path": "assets/zoom.webp",
+      "alt": "A failed test selected on the timeline. The call took 3.44 seconds, with 680 ms of approval and 2.76 seconds of tool execution.",
+      "caption": "Zoom to an issue and measure the selected time across tracks."
     }
   ],
   "engines": {

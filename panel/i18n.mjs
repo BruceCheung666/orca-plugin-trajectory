@@ -40,7 +40,7 @@ export function presentation(tag) {
     return (ctx.estimate ? '≈' : '') + tokens(ctx.tokens) + (ctx.limit ? ' / ' + tokens(ctx.limit) : '')
   }
   return {
-    lang, t, number, percent, elapsed, contextLabel,
+    lang, t, number, compact, percent, elapsed, contextLabel,
     /** @param {number | null | undefined} ms */
     time: ms => stamp(ms) ? clock.format(ms) : '—',
     /** @param {number | null | undefined} ms */

@@ -205,13 +205,20 @@ function partition(marks, gaps, start, end) {
   return result
 }
 
-/** @param {Interval[]} intervals @param {number | null} elapsed */
-function composition(intervals, elapsed) {
+/**
+ * @param {Interval[]} intervals Exclusive intervals for the unfiltered timeline.
+ * @param {number | null} elapsed Wall-clock length of the requested range.
+ * @param {number} start First millisecond to count.
+ * @returns Phase shares within the range, preserving the original overlap priorities.
+ */
+export function composition(intervals, elapsed, start) {
   if (elapsed == null) return null
   const stages = phases.map(phase => ({ phase, durationMs: 0, estimatedMs: 0 }))
   let idleMs = 0
   for (const { phase, basis, startMs, endMs } of intervals) {
-    const ms = endMs - startMs
+    if (startMs >= start + elapsed) break
+    const ms = Math.min(endMs, start + elapsed) - Math.max(startMs, start)
+    if (ms <= 0) continue
     if (phase === 'idle') idleMs += ms
     else {
       const stage = stages[phases.indexOf(phase)]
@@ -281,5 +288,5 @@ export function analyzeTime(rows, source = rows.some(r => r.request != null) ? '
   const gaps = complete && !missingHead ? idleWindows(heads, events, users) : []
   const elapsed = stamps > 1 ? end - start : null
   const intervals = elapsed ? partition(marks, gaps, start, end) : []
-  return { start, end, complete, elapsed, marks, gaps, intervals, breakdown: composition(intervals, elapsed) }
+  return { start, end, complete, elapsed, marks, gaps, intervals, breakdown: composition(intervals, elapsed, start) }
 }

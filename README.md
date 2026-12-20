@@ -2,7 +2,7 @@
 
 [English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md)
 
-Review native chats from your current workspace in the [Orca](https://github.com/stablyai/orca) sidebar. See where time went, jump to a failed tool call and inspect its arguments and output. Follow subagents, check token and cache usage, and save a JSON or Markdown report.
+Review native chats from your current workspace in the [Orca](https://github.com/stablyai/orca) sidebar. Zoom in on a failed call, select the part of the timeline you want to measure and inspect the command and output. Follow subagents, check token and cache usage, and save a JSON or Markdown report.
 
 This Orca plugin is modeled on the Trajectory feature in [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness).
 
@@ -52,19 +52,37 @@ orca plugin uninstall brucecheung666.agent-trajectory --json
 
 Save the [sample session.v4.jsonl](examples/session.v4.jsonl) from this version of the plugin. Click **Import trajectory** in the top right of the panel and select the file. The sample shows how a test exposed a $6 shipping charge on an empty cart.
 
-1. Open **Stats** to compare time spent waiting, producing replies, running tools and awaiting approval. Close the report, select **Issues** and open the failed `bash` call. Compare `Expected: 0` with `Received: 6`.
-2. Select **Arguments** to check the command, `pnpm test cart.test.ts`.
-3. Close the details, select **All** and open the `bash` call in turn 2. The **Result** tab shows `8 passed`.
+1. Click the red **1 issue** count above the chart to zoom to the failed `bash` call. Drag across the red bar, then click **Range stats**. The 3.44-second call includes 680 ms of approval and 2.76 seconds of tool execution.
+2. Close the report. Click the red bar to compare `Expected: 0` with `Received: 6`. Select **Arguments** to check the command, `pnpm test cart.test.ts`.
+3. Close the details, click **Fit all** and open the `bash` call in turn 2. The **Result** tab shows `8 passed`.
 
-![Filtering a failed call, checking its arguments and verifying the rerun](assets/demo.gif)
+![Zooming to a failed test, measuring a range and checking the rerun](assets/demo.gif)
 
 The preview pauses local chat reads. Click **Back to local** to resume. The example, screenshots and demo use synthetic data.
+
+## Zoom and select a range
+
+The small timeline above the tracks shows all loaded activity. Its outlined window shows where you are. Zooming changes the time scale. Selecting a range filters the entry list.
+
+| Action | Mouse or trackpad | Keyboard with the chart focused |
+| --- | --- | --- |
+| Zoom | Scroll over the point to keep in view, or use the − and + buttons to zoom around the center. | `+` or `-` |
+| Pan | Right-drag the chart, scroll horizontally or drag the window in the small timeline. Click outside that window to jump. | Focus the small timeline and use the arrows, `Home` or `End`. |
+| Select | Drag left or right across any track. The selection snaps to nearby bar edges. Hold Option or Alt for free selection. Click **Zoom** to fit the selection. | Hold `Shift` and press an arrow key. |
+| Clear the selection | Right-click the chart or click × beside **Range stats**. | `Esc` |
+| Restore the loaded timeline and clear the selection | Click **Fit all**. | `0` |
+
+The list includes entries whose markers overlap the range. A wait belongs to the reply or call that follows it. **Range stats** measures only the selected time across all loaded tracks, even when you filter the list or focus on one agent. Parallel work counts once. A range spanning a collapsed gap includes that gap in elapsed time and excludes it from active time. Without reliable timestamps you can zoom and select by event order, but time breakdowns for the selection are unavailable.
+
+While you zoom or select, new entries wait so the timeline stays in place. Clear the range and use **Jump to latest** to see pending entries. **Stats** and exports still cover the full visible chat.
+
+![A zoomed test failure and the time spent on approval and execution](assets/zoom.webp)
 
 ## Session statistics
 
 Click **Stats** at the top of the sidebar. The example spans 16.7 seconds. One of three tool calls failed (33.3%). The two `bash` calls took 5.8 seconds in total, followed by `edit` at 630 ms.
 
-The report includes all visible entries in the selected chat since the last context clear, even on earlier pages. Search and filters leave it unchanged. Click **Refresh statistics** for a fresh snapshot of a running chat. Offline reports cover supported events in the imported file.
+The report includes all visible entries in the selected chat since the last context clear, even on earlier pages. Search, filters and range selection leave it unchanged. Click **Refresh statistics** for a fresh snapshot of a running chat. Offline reports cover supported events in the imported file.
 
 - **Elapsed** spans the first to last recorded activity, including gaps. Overlapping time counts once.
 - The **Tool calls** count includes subcalls. Separate result messages do not add calls. **Failure rate** divides failures by successes plus failures. Running, interrupted and unconfirmed calls are excluded from the rate. A dash indicates an unavailable value.
@@ -98,7 +116,7 @@ The sample's four requests used 10,253 tokens. They read 6,300 of 10,000 prompt 
 | Another chat | Use the dropdown to choose a recent chat in the focused workspace. The default is the most recently active chat, which may differ from the current tab. |
 | When a step ran | Hover over a bar for its time and source. Click to open the entry. With the chart focused, use the arrow keys and Enter. |
 | A long sequence | Click a turn heading to collapse it or the arrow beside a call to hide linked subcalls. Click the duration at the right of a heading for turn details. |
-| Failed, interrupted or unconfirmed entries | Select **Issues**. The timeline keeps its full time scale. |
+| Failed, interrupted or unconfirmed entries | Select **Issues** to filter the list. Click the red count above the chart to zoom to the next matching issue. |
 | A command or call ID | Press `/` to search loaded names, previews, statuses and call IDs. With details open, use `↑` and `↓` to move between entries or `Esc` to close. |
 | Earlier entries | Scroll up and click **Load earlier entries**. Automatic refresh pauses until you select **Jump to latest** or resume it. |
 
@@ -119,7 +137,7 @@ Four agents fit on each page. The time scale stays fixed as you page through tra
 
 ## Export a report
 
-Click **Export trajectory** in the upper right. Choose **JSON** for structured data or **Markdown** for a readable report. The export covers the same entries as **Stats**, including unloaded pages. **Filters, search and collapsed turns do not restrict the export.**
+Click **Export trajectory** in the upper right. Choose **JSON** for structured data or **Markdown** for a readable report. The export covers the same entries as **Stats**, including unloaded pages. **Search, filters, zoom, range selection and collapsed turns do not restrict the export.**
 
 The default report includes statistics, timings, relationships and masked previews of up to 180 characters each. Enable **Include message text, arguments and results** to add the available details within the panel’s display limits. Reports use numbered references in place of internal IDs. The JSON report is for analysis and cannot be imported as a session.
 
@@ -165,7 +183,7 @@ orca plugin check . --json
 Run `node --test tests/*.test.mjs` for the journal, locale, import, subagent, usage, statistics, export and masking tests. To check the HTML panel, run `orca plugin dev load . --json`, try the example above and finish with `orca plugin dev unload . --json`.
 
 - [Workspace and requests](src/worker.mjs) · [Read-only queries](src/journal.mjs) · [Native events](src/project.mjs)
-- [Grouping and timeline](panel/model.mjs) · [Time analysis](shared/phases.mjs) · [Chart rendering](panel/plot.mjs) · [Offline import](panel/import.mjs) · [Panel interactions](panel/app.mjs)
+- [Grouping and timeline](panel/model.mjs) · [Time analysis](shared/phases.mjs) · [Chart rendering](panel/plot.mjs) · [Viewport calculations](panel/viewport.mjs) · [Zoom and selection](panel/navigation.mjs) · [Offline import](panel/import.mjs) · [Panel interactions](panel/app.mjs)
 - [Locale selection and translations](locales/index.mjs) · [UI labels and formatters](panel/i18n.mjs)
 - [Session statistics](shared/stats.mjs) · [Token accounting](shared/usage.mjs) · [Credential masking](shared/redact.mjs)
 - [Report formats](panel/export.mjs) · [Export dialog](panel/export-dialog.mjs)

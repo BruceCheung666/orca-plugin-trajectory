@@ -34,6 +34,20 @@
       <span id="trackName" class="cut"></span><span id="trackTokens"></span><span data-icon="close"></span>
     </button>
     <div id="tracks">
+      <div id="zoomRow" class="bar">
+        <div class="bar zoomControls" role="group" data-label="timelineZoom">
+          <button id="zoomOut" data-label="zoomOut" aria-controls="axis">−</button>
+          <span id="zoomValue"></span>
+          <button id="zoomIn" data-label="zoomIn" aria-controls="axis">+</button>
+        </div>
+        <div id="navigator">
+          <canvas id="minimap" tabindex="0" role="slider" aria-valuemin="0" aria-valuemax="100"
+            aria-valuenow="0" data-label="minimap" aria-controls="axis" aria-describedby="chartKeys"></canvas>
+          <div id="mapWindow"></div>
+          <div id="mapRange" hidden></div>
+        </div>
+        <button id="fitAll" data-text="fullView" data-label="resetZoom" aria-controls="axis"></button>
+      </div>
       <div id="labels">
         <span data-text="phaseInput" class="phase-input"></span>
         <span data-text="phaseWait" class="phase-wait"></span>
@@ -42,7 +56,11 @@
         <span data-text="phaseApproval" class="phase-approval"></span>
         <span data-text="phaseOther" class="phase-other"></span>
       </div>
-      <div id="plot"><canvas id="axis" tabindex="0" data-label="axis" aria-describedby="chartKeys"></canvas>
+      <div id="plot">
+        <div id="surface">
+          <canvas id="axis" tabindex="0" data-label="axis" aria-describedby="chartKeys"></canvas>
+          <div id="brush" hidden></div>
+        </div>
         <span id="chartKeys" hidden data-text="chartKeys"></span>
         <div id="scale"><span></span><span></span><span></span></div>
       </div>
@@ -61,6 +79,14 @@
     </div>
     <div id="tip" role="tooltip" aria-live="polite" hidden></div>
   </section>
+  <div id="selection" class="bar" hidden>
+    <span id="selectionSummary" role="status"></span>
+    <button id="zoomRange" data-text="zoomRange" data-label="zoomRangeTitle" aria-controls="axis"></button>
+    <button id="rangeStats" data-label="rangeStats" aria-haspopup="dialog" aria-controls="report">
+      <span data-icon="stats"></span><span data-text="rangeStats"></span>
+    </button>
+    <button id="clearRange" data-label="clearRange" data-icon="close"></button>
+  </div>
   <nav id="toolbar" class="bar" data-label="filters" hidden>
     <div class="filters">
       <button data-filter="all" aria-pressed="true" data-text="all"></button>
@@ -112,12 +138,20 @@
     <div id="reportBody" tabindex="0">
       <p id="reportStatus" role="status"></p>
       <div id="reportData" hidden>
-        <dl class="metrics">
+        <dl class="metrics wholeOnly">
           <div><dt data-text="totalTime"></dt><dd id="elapsed"></dd></div>
           <div><dt data-text="totalCalls"></dt><dd id="callCount"></dd></div>
           <div><dt data-text="failureRate"></dt><dd id="failureRate"></dd></div>
         </dl>
-        <p id="outcomes"></p>
+        <p id="outcomes" class="wholeOnly"></p>
+        <section class="rangeOnly">
+          <dl class="metrics">
+            <div><dt data-text="rangeTime"></dt><dd id="rangeTime"></dd></div>
+            <div><dt data-text="activeTime"></dt><dd id="rangeActive"></dd></div>
+            <div><dt data-text="gapTime"></dt><dd id="rangeIdle"></dd></div>
+          </dl>
+          <p data-text="rangeScope"></p>
+        </section>
         <section id="timeReport">
           <div class="bar rankHeader"><h3 data-text="timeAnalysis"></h3><span id="activeTotal"></span></div>
           <p id="idleTotal"></p>
@@ -130,19 +164,19 @@
             <p data-text="timingPriority"></p>
           </details>
         </section>
-        <section id="tokenReport">
+        <section id="tokenReport" class="wholeOnly">
           <div class="bar rankHeader"><h3 data-text="tokenAnalysis"></h3></div>
           <p id="usageNote"></p>
           <dl id="usageFacts"></dl>
           <p id="usageCoverage" data-text="coverageHint" hidden></p>
           <p id="rateNote" data-text="cacheFormula" hidden></p>
         </section>
-        <div class="bar rankHeader">
+        <div class="bar rankHeader wholeOnly">
           <h3 data-text="ranking"></h3><span id="rankCount"></span>
         </div>
-        <ol id="ranking"></ol>
-        <p id="rankNote"></p>
-        <p data-text="elapsedNote"></p>
+        <ol id="ranking" class="wholeOnly"></ol>
+        <p id="rankNote" class="wholeOnly"></p>
+        <p data-text="elapsedNote" class="wholeOnly"></p>
       </div>
     </div>
   </dialog>

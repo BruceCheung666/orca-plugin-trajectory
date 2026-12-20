@@ -6,7 +6,10 @@ import { MASK, redact } from '../shared/redact.mjs'
 import { summarize } from '../shared/stats.mjs'
 import { usageSummary, usageFacts } from './usage.mjs'
 import { phaseLabels, timeSummary } from './timing.mjs'
-import { drawPlot, hitTest, laneHeight } from './plot.mjs'
+import { drawMinimap, drawPlot, hitTest, laneHeight, snapEdge } from './plot.mjs'
+import { navigation, rangeLabel } from './navigation.mjs'
+import { visibleMarks } from './viewport.mjs'
+import { composition } from '../shared/phases.mjs'
 import { exportDialog } from './export-dialog.mjs'
 
 const hostLanguage = () => window.orca ? window.orca.locale : navigator.language
@@ -28,6 +31,26 @@ const s = {
 let data = organize([]), view = selectRows(data, '', 'all', s.folded, s.hidden)
 let timer, request, detailRequest, refreshGeneration = 0, detailGeneration = 0
 let frame = 0, toastTimer, workspaceSeen, statsRequest
+const nav = navigation(ui, axis, language, {
+  redraw() {
+    keyboardPoint = null
+    paintChart()
+    updateLatest()
+  },
+  filter() {
+    s.follow = false
+    rebuild()
+    ui.feed.scrollTop = 0
+    renderWindow()
+  },
+  snap: (event, position) => snapEdge(nearest(event), plot.width, position),
+  open(event) {
+    const point = nearest(event)
+    if (point) void openPoint(point)
+    else if (nav.range) nav.clear()
+  },
+  tip: showTip
+})
 icons()
 translateDocument(document, language)
 ui.workspace.textContent = t.localSessions
@@ -95,11 +118,18 @@ function setListHeight() {
   ui.older.disabled = s.olderBusy
   ui.older.textContent = s.olderBusy ? t.loading : t.older
 }
+function updateLatest() {
+  const filtered = s.query || s.agent || s.filter !== 'all'
+  ui.latest.hidden = Boolean(s.imported || s.active || filtered || nav.range) ||
+    (!s.pending && (s.follow || nav.inspecting))
+  ui.latest.lastChild.textContent = s.pending ? t.pending : t.latest
+}
 function rebuild(tail = false) {
   // A filter changes the visible markers, never the clock or the source rows.
   if (s.rows !== plottedRows || s.foldGaps !== plottedFold) {
     data = organize(s.rows, s.earlier, s.previous, t)
     axis = chart(data.events, s.rows, data.tracks, s.foldGaps, s.previous)
+    nav.update(axis)
     plottedRows = s.rows
     plottedFold = s.foldGaps
     estimates.clear()
@@ -110,13 +140,13 @@ function rebuild(tail = false) {
   const focused = data.tracks.get(s.agent)
   if (focused) s.trackPage = pageOf(focused)
   else s.agent = ''
-  view = selectRows(data, s.query, s.filter, s.folded, s.hidden, t, s.agent)
+  view = selectRows(data, s.query, s.filter, s.folded, s.hidden, t, s.agent, nav.ids)
   keyboardPoint = null
   if (s.active && !view.list.some(item => (item.row ?? item.group?.head)?.id === s.active)) closeDetail()
   else if (s.active) rebuildDetailButtons()
   setListHeight()
   ui.empty.hidden = view.list.length > 0
-  if (!view.list.length && s.rows.length) empty(t.noMatches, t.searchScope)
+  if (!view.list.length && s.rows.length) empty(t.noMatches, nav.range ? t.rangeEmpty : t.searchScope)
   const foldText = data.groups.length && data.groups.every(g => s.folded.has(g.key)) ? t.unfoldAll : t.foldAll
   labelButton(ui.fold, foldText)
   ui.fold.disabled = view.searching
@@ -125,11 +155,10 @@ function rebuild(tail = false) {
   ui.stats.hidden = !s.rows.length
   ui.export.hidden = !s.rows.length
   ui.toolbar.hidden = !s.rows.length
-  ui.latest.hidden = Boolean(s.imported || s.active || s.query || s.agent || s.filter !== 'all') || (s.follow && !s.pending)
-  ui.latest.lastChild.textContent = s.pending ? t.pending : t.latest
+  updateLatest()
   renderStats()
   renderChart()
-  if (tail) {
+  if (tail && !nav.inspecting) {
     s.follow = true
     ui.feed.scrollTop = ui.feed.scrollHeight
     ui.latest.hidden = true
@@ -145,15 +174,21 @@ function renderStats() {
   ui.trackTokens.textContent = track?.tokens == null ? '' : t.agentTokens + ' ' + language.number(track.tokens)
   labelButton(ui.focusedTrack, track ? t.clearAgent + ' · ' + trackDescription(track) : t.clearAgent)
   ui.counts.replaceChildren()
-  const add = (count, unit, cls = '') => {
-    const item = el('span', cls)
+  const add = (count, unit, cls = '', clickable = false) => {
+    const item = el(clickable ? 'button' : 'span', cls)
     item.append(el('b', '', language.number(count)), ' ' + unit(count))
+    if (clickable) {
+      item.id = 'zoomIssue'
+      item.append(icon('search'))
+      labelButton(item, t.nextIssue + ' · ' + item.textContent)
+      item.onclick = zoomIssue
+    }
     ui.counts.append(item)
   }
   add(data.groups.filter(g => g.head).length, t.turnUnit)
   add(data.events.filter(r => r.toolCall).length, t.toolUnit)
   const issues = data.events.filter(bad).length
-  if (issues) add(issues, t.issueUnit, 'danger')
+  if (issues) add(issues, t.issueUnit, 'danger', view.shown.some(bad))
   ui.counts.title = t.loadedStats
   ui.span.textContent = axis.timed ? language.elapsed(axis.end - axis.start) : t.entries(data.events.length)
   ui.span.title = axis.timed ? t.timeSpan : t.byOrder
@@ -183,7 +218,7 @@ function renderTimeReport(breakdown) {
   ui.activeTotal.textContent = breakdown ? active : ''
   ui.idleTotal.textContent = gap
   ui.phaseBar.hidden = ui.explanation.hidden = !stages.length
-  ui.timeNote.textContent = stages.length ? t.timingNote : t.noIntervals
+  ui.timeNote.textContent = stages.length ? t.timingNote : breakdown?.idleMs ? t.idleOnly : t.noIntervals
   ui.timeMethod.textContent = method
   ui.phaseBar.replaceChildren()
   ui.phaseRows.replaceChildren()
@@ -244,6 +279,8 @@ function renderReport(stats) {
 function closeReport() {
   statsRequest?.abort()
   if (ui.report.open) ui.report.close()
+  ui.report.classList.remove('rangeReport')
+  ui.rangeTime.textContent = ui.rangeIdle.textContent = ui.rangeActive.textContent = ''
   ui.reportData.hidden = true
   for (const field of [ui.reportStatus, ui.elapsed, ui.callCount, ui.failureRate, ui.outcomes, ui.usageNote, ui.rankCount, ui.rankNote]) field.textContent = ''
   ui.ranking.replaceChildren()
@@ -254,9 +291,30 @@ function closeReport() {
   ui.explanation.open = false
 }
 
+function showRangeStats() {
+  const range = nav.range
+  if (!range || !axis.timed) return
+  statsRequest?.abort()
+  const elapsed = range.end - range.start
+  const breakdown = composition(axis.intervals, elapsed, range.start)
+  ui.report.classList.add('rangeReport')
+  ui.reportTitle.textContent = t.rangeStats
+  ui.reportStatus.textContent = rangeLabel(axis, range, language)
+  ui.rangeTime.textContent = language.elapsed(elapsed)
+  ui.rangeActive.textContent = language.elapsed(breakdown.activeMs)
+  ui.rangeIdle.textContent = language.elapsed(breakdown.idleMs)
+  renderTimeReport(breakdown)
+  ui.reloadReport.hidden = true
+  ui.reportData.hidden = false
+  ui.report.showModal()
+  ui.reportBody.scrollTop = 0
+}
+
 async function openReport() {
   statsRequest?.abort()
   const controller = statsRequest = new AbortController()
+  ui.reportTitle.textContent = t.statsTitle
+  ui.report.classList.remove('rangeReport')
   ui.reloadReport.hidden = Boolean(s.imported)
   ui.reloadReport.disabled = true
   ui.reportData.hidden = true
@@ -284,6 +342,7 @@ async function openReport() {
 }
 ui.export.onclick = () => exporter.open({ language, imported: s.imported, ref: sessionRef() })
 ui.stats.onclick = ui.reloadReport.onclick = () => void openReport()
+ui.rangeStats.onclick = showRangeStats
 ui.closeReport.onclick = closeReport
 ui.report.oncancel = event => { event.preventDefault(); closeReport() }
 ui.report.onclick = event => { if (event.target === ui.report) closeReport() }
@@ -430,28 +489,73 @@ function renderTracks(page) {
   for (const b of old.slice(page.visible.length)) b.remove()
 }
 
-let keyboardPoint = null
+let keyboardPoint = null, lastIssue = ''
 function renderChart() {
   ui.tip.hidden = true
   if (ui.overview.hidden) return
-  const matches = view.searching ? new Set(view.shown.map(row => row.id)) : null
-  const page = chartPage(axis.points, data.tracks, s.trackPage, matches)
+  const page = chartPage(axis.points, data.tracks, s.trackPage, view.markers)
   s.trackPage = page.current
   renderTracks(page)
+  plot.page = page
+  drawMinimap(ui.minimap, axis)
+  paintChart()
+}
+
+function paintChart() {
+  ui.tip.hidden = true
+  if (!plot.page || ui.overview.hidden) return
+  const frame = nav.view
+  nav.render(language, view.shown.length)
   const width = ui.axis.clientWidth
-  plot = { points: page.markers, width }
   if (!width) return
-  drawPlot(ui.axis, axis, page, s.active, keyboardPoint)
+  const points = visibleMarks(plot.page.markers, frame)
+  const breaks = visibleMarks(axis.breaks, frame)
+  plot = { page: plot.page, points, breaks, width }
+  const focused = keyboardPoint && points.find(p => p.id === keyboardPoint.id && p.phase === keyboardPoint.phase)
+  drawPlot(ui.axis, { folded: axis.folded, breaks }, { ...plot.page, markers: points }, s.active, focused)
   const labels = ui.scale.children
   if (axis.timed) {
-    labels[0].textContent = language.time(axis.start)
-    labels[1].textContent = width > 215 ? language.time(axis.middle) : ''
-    labels[2].textContent = language.time(axis.end)
+    const fine = frame.w * axis.span < 10000
+    const stamp = value => {
+      if (!fine) return language.time(value)
+      const time = language.precise(Math.round(value))
+      return width < 165 ? time.slice(3) : time
+    }
+    labels[0].textContent = stamp(axis.valueAt(frame.x))
+    labels[1].textContent = width > (fine ? 255 : 215) ? stamp(axis.valueAt(frame.x + frame.w / 2)) : ''
+    labels[2].textContent = stamp(axis.valueAt(frame.x + frame.w, true))
   } else {
-    labels[0].textContent = t.order
+    labels[0].textContent = frame.w === 1 ? t.order : '#' + (1 + Math.floor(axis.valueAt(frame.x)))
     labels[1].textContent = ''
-    labels[2].textContent = t.entries(data.events.length)
+    labels[2].textContent = frame.w === 1 ? t.entries(data.events.length) : '#' + Math.ceil(axis.valueAt(frame.x + frame.w))
   }
+}
+
+function focusMarker(point) {
+  keyboardPoint = point
+  nav.reveal(point)
+  renderChart()
+  const mark = plot.points.find(p => p.id === point.id && p.phase === point.phase)
+  if (!mark) return
+  const rect = ui.axis.getBoundingClientRect()
+  pointTip(mark, rect.left + (mark.x + mark.w / 2) * rect.width, rect.top + (mark.lane + .5) * laneHeight)
+}
+
+function zoomIssue() {
+  const issues = view.shown.filter(bad)
+  const index = issues.findIndex(row => row.id === lastIssue)
+  const row = issues[(index + 1) % issues.length]
+  if (!row) return
+  const point = axis.points.find(p => p.id === row.id && p.phase !== 'wait')
+  if (!point) return
+  lastIssue = row.id
+  if (s.active) closeDetail()
+  const track = data.tracks.get(agentKey(row))
+  if (track) s.trackPage = pageOf(track)
+  nav.focus(point)
+  jump(row.id)
+  ui.axis.focus({ preventScroll: true })
+  focusMarker(point)
 }
 function nearest(event) {
   const box = ui.axis.getBoundingClientRect()
@@ -464,6 +568,7 @@ function showTip(text, x, y) {
   ui.tip.style.top = Math.max(8, Math.min(y + 14, innerHeight - ui.tip.offsetHeight - 8)) + 'px'
 }
 function pointTip(p, x, y) {
+  ui.axis.title = ''
   const r = data.lookup.get(p.id)
   const track = r && data.tracks.get(agentKey(r))
   const name = phaseLabels(t)[p.phase]
@@ -477,29 +582,30 @@ function pointTip(p, x, y) {
   showTip(title.join(' · ') + '\n' + info.join(' · '), x, y)
 }
 ui.axis.onpointermove = e => {
-  if (e.pointerType === 'touch') return
+  if (e.pointerType === 'touch' || nav.dragging) return
   const p = nearest(e)
   if (p) return pointTip(p, e.clientX, e.clientY)
   const x = e.clientX - ui.axis.getBoundingClientRect().x - 2
-  const gap = axis.breaks.find(g => x >= g.x * (plot.width - 5) - 2 && x <= (g.x + g.w) * (plot.width - 5) + 2)
+  const gap = plot.breaks.find(g => x >= g.x * (plot.width - 5) - 2 && x <= (g.x + g.w) * (plot.width - 5) + 2)
   if (gap) {
+    ui.axis.title = ''
     showTip(t.gapTime + ' · ' + language.elapsed(gap.endMs - gap.startMs) + '\n' +
       language.time(gap.startMs) + ' – ' + language.time(gap.endMs), e.clientX, e.clientY)
-  } else ui.tip.hidden = true
+  } else {
+    ui.tip.hidden = true
+    if (!ui.axis.title) ui.axis.title = t.axisHint
+  }
 }
 ui.axis.onpointerleave = () => { ui.tip.hidden = true }
 async function openPoint(p) {
-  if (!p.id) return openReport()
+  if (!p.id) return nav.range ? showRangeStats() : openReport()
+  if (nav.ids && !nav.ids.has(p.id)) nav.clear()
   jump(p.id)
   await select(p.id)
   if (s.detail?.record.id === p.id && (p.phase === 'wait' || p.phase === 'approval')) {
     s.part = 'timing'
     renderDetail()
   }
-}
-ui.axis.onclick = e => {
-  const p = nearest(e)
-  if (p) void openPoint(p)
 }
 ui.axis.onblur = () => {
   if (keyboardPoint) { keyboardPoint = null; renderChart() }
@@ -519,14 +625,17 @@ ui.axis.onkeydown = event => {
   if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(event.key)) return
   event.preventDefault()
   event.stopPropagation()
-  const points = plot.points.filter(p => p.id).sort((a, b) => a.x - b.x || a.lane - b.lane)
+  const points = plot.page.markers.filter(p => p.id && (!nav.ids || nav.ids.has(p.id))).sort((a, b) => a.x - b.x || a.lane - b.lane)
   if (!points.length) return
   const index = points.findIndex(p => p.id === keyboardPoint?.id && p.phase === keyboardPoint.phase)
   const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : -1
-  const p = keyboardPoint = points[((index === -1 && step < 0 ? 0 : index) + step + points.length) % points.length]
-  renderChart()
-  const rect = ui.axis.getBoundingClientRect()
-  pointTip(p, rect.left + p.x * rect.width, rect.top + (p.lane + .5) * laneHeight)
+  const { x, w } = nav.view
+  let next = index + step
+  if (index < 0) {
+    next = step > 0 ? points.findIndex(p => p.x + p.w >= x) : points.findLastIndex(p => p.x <= x + w)
+    if (next < 0 && step > 0) next = 0
+  }
+  focusMarker(points[(next + points.length) % points.length])
 }
 
 function sessions(snapshot) {
@@ -554,6 +663,8 @@ function sessionRef() {
 function commit(snapshot, tail) {
   const changed = s.session !== snapshot.session || s.epoch !== snapshot.epoch || wasCleared(snapshot)
   if (changed) {
+    nav.reset()
+    lastIssue = ''
     closeReport()
     exporter.close()
     s.agent = ''; s.trackPage = 0
@@ -625,13 +736,12 @@ async function refresh(force = false, initial = false) {
       s.failed = false
       return
     }
-    if (!force && !initial && (!s.follow || s.active || s.query || s.agent || s.filter !== 'all') && s.session === result.session && s.epoch === result.epoch) {
+    if (!force && !initial && (!s.follow || s.active || s.query || s.agent || s.filter !== 'all' || nav.inspecting) && s.session === result.session && s.epoch === result.epoch) {
       const old = s.active && data.lookup.get(s.active)
       const updated = result.rows?.find(r => r.id === s.active)
       if (old && updated && (old.rev !== updated.rev || old.state === 'running')) void select(s.active, true)
       s.pending = result
-      ui.latest.hidden = Boolean(s.active || s.query || s.agent || s.filter !== 'all')
-      ui.latest.lastChild.textContent = t.pending
+      updateLatest()
       return
     }
     commit(result, force || initial || s.follow)
@@ -693,7 +803,7 @@ function closeDetail() {
   s.active = null; s.detail = null
   ui.inspector.hidden = true
   document.body.classList.remove('inspecting')
-  ui.latest.hidden = Boolean(s.imported || s.query || s.agent || s.filter !== 'all') || (s.follow && !s.pending)
+  updateLatest()
   document.body.classList.remove('big')
   ui.expand.replaceChildren(icon('expand'))
   labelButton(ui.expand, t.expand)
@@ -714,6 +824,10 @@ async function select(id, updating = false) {
   s.active = id
   const track = data.tracks.get(agentKey(row))
   if (track) s.trackPage = pageOf(track)
+  if (!updating && nav.view.w < 1 && !plot.points.some(p => p.id === id)) {
+    const marker = axis.points.find(p => p.id === id && p.phase !== 'wait')
+    if (marker) nav.reveal(marker)
+  }
   ui.inspector.hidden = false
   document.body.classList.add('inspecting')
   ui.latest.hidden = true
@@ -844,6 +958,8 @@ function move(delta) {
 }
 
 function reset() {
+  nav.reset()
+  lastIssue = ''
   closeReport()
   exporter.close()
   s.agent = ''; s.trackPage = 0
@@ -873,7 +989,7 @@ ui.older.onclick = () => void older()
 ui.live.onclick = () => {
   if (s.imported) return
   s.live = !s.live; liveButton()
-  if (s.live) { s.follow = true; void refresh(true) }
+  if (s.live) { nav.clear(true); s.follow = true; void refresh(true) }
   else { request?.abort(); clearTimeout(timer) }
 }
 ui.refresh.onclick = () => {
@@ -889,6 +1005,7 @@ ui.sessions.onchange = () => {
   s.live = true; liveButton(); empty(t.switching); void refresh(true)
 }
 ui.latest.onclick = () => {
+  nav.reset()
   s.follow = true
   if (s.active) closeDetail()
   if (s.pending) commit(s.pending, true)
@@ -899,8 +1016,8 @@ ui.feed.addEventListener('scroll', () => {
   if (frame) return
   frame = requestAnimationFrame(() => {
     frame = 0
-    s.follow = !s.query && !s.agent && s.filter === 'all' && ui.feed.scrollHeight - ui.feed.scrollTop - ui.feed.clientHeight < 45
-    ui.latest.hidden = Boolean(s.imported || s.active || s.query || s.agent || s.filter !== 'all') || (s.follow && !s.pending)
+    s.follow = !nav.inspecting && !s.query && !s.agent && s.filter === 'all' && ui.feed.scrollHeight - ui.feed.scrollTop - ui.feed.clientHeight < 45
+    updateLatest()
     renderWindow()
   })
 }, { passive: true })
@@ -991,6 +1108,7 @@ document.addEventListener('keydown', event => {
   if (event.key === 'Escape') {
     if (!ui.inspector.hidden) { closeDetail(); ui.feed.focus() }
     else if (!ui.searchbar.hidden) ui.clear.click()
+    else if (nav.range || nav.dragging) nav.clear()
     else if (s.agent) chooseAgent('', s.trackPage)
     return
   }
@@ -1056,6 +1174,6 @@ if (window.orca?.on) orca.on('workspace.changed', ({ context }) => {
   reset(); empty(t.reading)
   void refresh(true, true)
 })
-window.addEventListener('pagehide', () => { closeReport(); exporter.close(); request?.abort(); detailRequest?.abort(); clearTimeout(timer); resize.disconnect() })
+window.addEventListener('pagehide', () => { nav.cancel(); closeReport(); exporter.close(); request?.abort(); detailRequest?.abort(); clearTimeout(timer); resize.disconnect() })
 liveButton()
 void refresh(true, true)

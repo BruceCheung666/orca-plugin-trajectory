@@ -116,8 +116,9 @@ export function organize(rows, earlier = 0, previous = null, t = en) {
  * @param {ReturnType<typeof organize>} data @param {string} query @param {string} filter
  * @param {Set<string>} folded @param {Set<string>} hidden @param {typeof en} t
  * @param {string} focus Selected agent, or empty for all tracks.
+ * @param {Set<string> | null} selection Entries active in the selected interval, before list filters.
  */
-export function selectRows(data, query, filter, folded, hidden, t = en, focus = '') {
+export function selectRows(data, query, filter, folded, hidden, t = en, focus = '', selection = null) {
   const search = query.trim().toLowerCase()
   /** @param {Row} row */
   const matches = row => {
@@ -132,10 +133,18 @@ export function selectRows(data, query, filter, folded, hidden, t = en, focus = 
     if (row.child) text.push(row.background ? t.background : track ? t.agent : t.child)
     return text.join(' ').toLowerCase().includes(search)
   }
-  const list = [], shown = [], searching = Boolean(focus || search || filter !== 'all')
+  const list = [], shown = []
+  const filtered = Boolean(focus || search || filter !== 'all')
+  const searching = filtered || Boolean(selection)
+  // Keep context outside the selection on the chart. Only list filters hide markers.
+  const markers = filtered ? new Set() : null
   for (const group of data.groups) {
-    const rows = group.rows.filter(matches)
-    if (searching && !rows.length && !(group.head && matches(group.head))) continue
+    const rows = group.rows.filter(row => {
+      if (!matches(row)) return false
+      markers?.add(row.id)
+      return !selection || selection.has(row.id)
+    })
+    if (searching && !rows.length && (selection || !group.head || !matches(group.head))) continue
     const closed = !searching && folded.has(group.key)
     list.push({ type: 'group', group, closed, size: rows.length, top: 0, height: 35 })
     for (const row of rows) {
@@ -155,36 +164,58 @@ export function selectRows(data, query, filter, folded, hidden, t = en, focus = 
     entry.top = height
     height += entry.height
   }
-  return { list, shown, height, searching }
+  return { list, shown, height, searching, markers }
 }
 
 /** Map the same source times for every track. Breaks have zero width on a
  * folded axis, while the labels and tooltips retain their wall-clock times.
  * @param {ReturnType<typeof analyzeTime>} analysis @param {boolean} fold
+ * @param {number} count Number of events on an untimed axis.
  */
-function timeScale({ start, end, gaps, breakdown }, fold) {
+function timeScale({ start, end, gaps, breakdown, complete }, fold, count) {
+  const timed = complete && end > start
   const folded = Boolean(fold && gaps.length && breakdown?.activeMs)
-  const span = end - start - (folded ? breakdown?.idleMs ?? 0 : 0)
-  let skipped = 0, middle = start + span / 2
-  const breaks = gaps.map(({ startMs, endMs }) => {
+  const span = timed ? end - start - (folded ? breakdown?.idleMs ?? 0 : 0) : Math.max(count, 1)
+  let skipped = 0
+  const breaks = (timed ? gaps : []).map(({ startMs, endMs }) => {
     const x = (startMs - start - skipped) / span
-    if (folded) {
-      skipped += endMs - startMs
-      if (middle >= startMs) middle += endMs - startMs
-    }
+    if (folded) skipped += endMs - startMs
     return { x, w: folded ? 0 : (endMs - startMs) / span, startMs, endMs, skipped }
   })
-  /** @param {number} ms */
-  function position(ms) {
+  /** @param {number} value @param {boolean} inverse @param {boolean} before */
+  function preceding(value, inverse, before) {
     let low = 0, high = folded ? breaks.length : 0
     while (low < high) {
       const mid = (low + high) >>> 1
-      if (breaks[mid].endMs <= ms) low = mid + 1
+      const boundary = inverse ? breaks[mid].x : breaks[mid].endMs
+      // Adding a projected width to its left edge can shift the seam by a few ulps.
+      const same = inverse ? Math.abs(boundary - value) <= 4 * Number.EPSILON : boundary === value
+      if (same ? !before : boundary < value) low = mid + 1
       else high = mid
     }
-    return (ms - start - (low ? breaks[low - 1].skipped : 0)) / span
+    return low
   }
-  return { folded, position, middle, breaks }
+  /** @param {number} value Wall time or an event offset. */
+  function position(value) {
+    if (!timed) return value / span
+    const i = preceding(value, false, false)
+    if (folded && i < breaks.length && value >= breaks[i].startMs) return breaks[i].x
+    return (value - start - (i ? breaks[i - 1].skipped : 0)) / span
+  }
+  /** At a collapsed gap the left window edge starts after it and the right edge ends before it.
+   * @param {number} fraction @param {boolean} [before] */
+  function valueAt(fraction, before = false) {
+    if (!timed) {
+      const offset = fraction * span
+      const nearest = Math.round(offset)
+      return Math.abs(offset - nearest) <= 4 * Number.EPSILON * span ? nearest : offset
+    }
+    if (fraction <= 0) return start
+    if (fraction >= 1) return end
+    const i = preceding(fraction, true, before)
+    return start + fraction * span + (i ? breaks[i - 1].skipped : 0)
+  }
+  return { folded, position, valueAt, span, breaks, middle: valueAt(.5) }
 }
 
 /** Show overlapping tool calls in separate bands where space permits.
@@ -213,7 +244,8 @@ export function chart(rows, bounds = rows, tracks = agentTracks(rows, en), fold 
   const analysis = analyzeTime(bounds, undefined, previous)
   const { start, end, complete, breakdown } = analysis
   const timed = complete && end > start
-  const { folded, position, middle, breaks } = timeScale(analysis, timed && fold)
+  const scale = timeScale(analysis, timed && fold, rows.length)
+  const { position } = scale
   const byId = new Map(bounds.map(r => [r.id, r]))
   /** @type {Point[]} */
   const points = []
@@ -245,7 +277,7 @@ export function chart(rows, bounds = rows, tracks = agentTracks(rows, en), fold 
   } else {
     rows.forEach((r, i) => point(r, phaseOf(r), 'recorded', (i + 0.5) / rows.length, 0, r.at ?? null, r.duration ?? null))
   }
-  return { points, start, end, timed, middle, folded, breaks: timed ? breaks : [], breakdown }
+  return { points, start, end, timed, ...scale, breakdown, intervals: analysis.intervals }
 }
 
 const perPage = 4
