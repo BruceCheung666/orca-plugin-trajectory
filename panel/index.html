@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'none'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>Trajectory</title>
+  <link rel="stylesheet" href="./style.css">
+</head>
+<body>
+  <header>
+    <div class="bar top">
+      <span data-icon="folder"></span><strong id="workspace" class="cut"></strong>
+      <button id="live" class="live"><i></i><span></span></button>
+      <button id="refresh" data-icon="refresh" data-label="refresh" data-hint="refreshTitle"></button>
+      <button id="import" data-icon="import" data-label="importFile" data-hint="importTitle"></button>
+      <input id="file" type="file" accept=".jsonl,.ndjson" hidden>
+    </div>
+    <div id="sessionBar" class="bar" hidden>
+      <span class="select"><select id="sessions" data-label="chooseChat"></select><span data-icon="down"></span></span>
+    </div>
+    <div id="importBar" class="bar" hidden>
+      <span id="fileLabel" class="cut"></span><button id="local" data-text="back"></button>
+    </div>
+  </header>
+  <div id="notice" role="status" hidden></div>
+  <section id="overview" data-label="overview" hidden>
+    <div id="stat" class="bar">
+      <span id="counts"></span><span id="span" class="cut"></span>
+    </div>
+    <div id="tracks">
+      <div id="labels"><span data-text="input"></span><span data-text="assistant"></span><span data-text="tools"></span></div>
+      <div id="plot"><canvas id="axis" data-label="axis"></canvas>
+        <div id="scale"><span></span><span></span><span></span></div>
+      </div>
+    </div>
+    <div id="tip" role="tooltip" hidden></div>
+  </section>
+  <nav id="toolbar" class="bar" data-label="filters" hidden>
+    <div class="filters">
+      <button data-filter="all" aria-pressed="true" data-text="all"></button>
+      <button data-filter="talk" aria-pressed="false" data-text="chat"></button>
+      <button data-filter="tool" aria-pressed="false" data-text="tools"></button>
+      <button data-filter="bad" aria-pressed="false" data-text="issues"></button>
+    </div>
+    <button id="find" data-label="find" data-icon="search" data-hint="findTitle"></button>
+    <button id="fold" data-icon="fold"></button>
+  </nav>
+  <div id="searchbar" class="bar" hidden>
+    <input id="query" type="search" autocomplete="off" spellcheck="false" data-placeholder="searchHint" data-label="searchLabel">
+    <span id="matches"></span><button id="clear" data-icon="close" data-label="clear"></button>
+  </div>
+  <main id="main">
+    <section id="feed" tabindex="0" data-label="feed">
+      <button id="older" hidden></button>
+      <div id="list"></div>
+      <div id="empty">
+        <span data-icon="activity"></span><strong id="emptyTitle"></strong>
+        <p id="emptyMsg"></p>
+        <button id="choose" hidden data-text="choose"></button>
+      </div>
+    </section>
+    <button id="latest" hidden><span data-icon="down"></span><span></span></button>
+  </main>
+  <aside id="inspector" data-label="inspector" hidden>
+    <div class="bar caption">
+      <span id="kind"></span><strong id="name" class="cut"></strong><span id="state"></span>
+      <button id="prev" data-icon="up" data-label="prev"></button>
+      <button id="next" data-icon="down" data-label="next"></button>
+      <button id="expand" data-icon="expand"></button>
+      <button id="close" data-icon="close" data-hint="closeTitle" data-label="close"></button>
+    </div>
+    <div id="tabs" class="bar">
+      <div id="parts"></div>
+      <button id="wrap" data-icon="wrap" aria-pressed="true" data-label="wrap"></button>
+      <button id="copy" data-icon="copy" data-label="copy"></button>
+    </div>
+    <div id="warning" hidden></div>
+    <div id="detail" tabindex="0"></div>
+  </aside>
+  <div id="toast" role="status" hidden></div>
+  <script type="module" src="./app.mjs"></script>
+</body>
+</html>

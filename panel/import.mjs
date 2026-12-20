@@ -1,0 +1,172 @@
+import en from '../locales/en.mjs'
+
+// Manual, in-memory DSH v4 event preview. Files never cross the panel/worker bridge.
+export const MAX_BYTES = 12 * 1024 * 1024
+const str = x => typeof x === 'string' ? x : ''
+const number = x => Number.isSafeInteger(x) && x >= 0 ? x : null
+const short = x => str(x).slice(0, 720).replace(/\s+/g, ' ').trim().slice(0, 180)
+const duration = (a, b) => a != null && b != null && b >= a ? b - a : null
+function show(x, t) {
+  if (x == null || typeof x === 'string') return str(x)
+  try { return JSON.stringify(x, null, 2) } catch { return t.formatFailed }
+}
+function content(blocks, t) {
+  if (!Array.isArray(blocks)) return str(blocks)
+  return blocks.map(b => {
+    if (b?.type === 'text') return str(b.text)
+    if (b?.type === 'tool-call') return t.call + ' ' + (str(b.name) || t.tool)
+    if (b?.type === 'image' || b?.type === 'file') return '[' + t.attachment + '] ' + str(b.filename)
+    return ''
+  }).filter(Boolean).join('\n')
+}
+
+/** Only parser errors have messages intended for display in the panel. */
+export class ImportError extends Error {}
+
+export function parseDSH(text, t = en) {
+  if (typeof text !== 'string' || text.length > MAX_BYTES) throw new ImportError(t.tooLarge)
+  const rows = [], details = new Map(), calls = new Map(), requests = new Map()
+  const lines = text.trim().split(/\r?\n/)
+  if (lines.length > 40000) throw new ImportError(t.tooManyLines)
+  let turn = null, step = null, model = '', title = '', total = 0, omitted = 0
+  for (const [i, line] of lines.entries()) {
+    if (!line.trim()) continue
+    let e
+    try { e = JSON.parse(line) } catch { throw new ImportError(t.invalidJson(i + 1)) }
+    if (!i) {
+      if (e?.type !== 'session' || e.version !== 4) throw new ImportError(t.wrongFile)
+      continue
+    }
+    if (typeof e?.type !== 'string' || !e.data || typeof e.data !== 'object') {
+      throw new ImportError(t.missingEvent(i + 1))
+    }
+    const d = e.data, m = d.message ?? {}
+    const at = number(e.time), seq = number(e.seq) ?? i
+    function add(kind, label, fields = {}, detail = {}) {
+      const row = { id: 'event-' + i, kind, title: label, at, seq, state: '', duration: null,
+        turn: turn?.id ?? '', step: number(d.step) ?? step, ...fields }
+      row.preview = short(row.preview || detail.input || detail.output)
+      rows.push(row)
+      const item = { record: row }
+      for (const part of ['input', 'output', 'sourceText']) {
+        const value = str(detail[part])
+        item[part] = value.slice(0, 100000)
+        if (value.length > 100000) item.clipped = true
+      }
+      details.set(row.id, item)
+      return row
+    }
+    switch (e.type) {
+      case 'session/title': title = short(d.title); break
+      case 'request/header': model = short(d.header?.config?.model); break
+      case 'turn/start':
+        step = null
+        turn = add('turn', t.turn, { number: number(d.turn), state: 'running' })
+        turn.turn = turn.id
+        break
+      case 'turn/end': {
+        if (turn) {
+          const end = d.reason?.kind
+          turn.state = end === 'completed' ? 'done' : ['interrupted', 'cancelled', 'aborted'].includes(end) ? 'interrupted' : 'failed'
+          turn.duration = duration(turn.at, at)
+          const info = details.get(turn.id)
+          const reason = show(d.reason, t)
+          info.output = reason.slice(0, 100000)
+          info.clipped = reason.length > 100000
+          for (const call of calls.values()) {
+            if (call.turn === turn.id) call.state = turn.state === 'interrupted' ? 'interrupted' : 'unknown'
+          }
+          for (const r of requests.values()) {
+            if (r.turn === turn.id && !r.matched) {
+              rows.push(r)
+              details.set(r.id, { record: r, output: t.noOutput })
+              r.state = turn.state === 'interrupted' ? 'interrupted' : 'failed'
+            }
+          }
+        }
+        turn = null
+        step = null
+        calls.clear()
+        requests.clear()
+        break
+      }
+      case 'step/start':
+        step = number(d.step)
+        requests.set(step, { id: 'step-' + i, kind: 'assistant', title: t.request,
+          step, at, seq, turn: turn?.id ?? '', request: ++total, preview: t.waitingOutput, state: 'running' })
+        break
+      case 'step/end': step = null; break
+      case 'system/message': add('meta', t.system, {}, { input: content(m.content ?? d.content, t) }); break
+      case 'user/message': {
+        const user = !d.source?.kind || d.source.kind === 'user'
+        add(user ? 'user' : 'meta', user ? t.user : t.context, {}, { input: content(d.content ?? m.content, t) })
+        break
+      }
+      case 'assistant/message': {
+        const req = requests.get(number(d.step) ?? step)
+        if (req) req.matched = true
+        const answer = content(m.content, t)
+        const usage = {}
+        for (const k of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
+          if (number(d.usage?.[k]) !== null) usage[k] = d.usage[k]
+        }
+        add('assistant', t.assistant, {
+          request: req?.request, at: req?.at ?? at, duration: duration(req?.at, at),
+          state: d.interrupted || m.interrupted ? 'interrupted' : 'done',
+          usage, preview: answer || t.noText
+        }, { output: answer })
+        break
+      }
+      case 'tool/call':
+      case 'tool/ptc-dispatch-start':
+      case 'tool/ptc-dispatch':
+      case 'tool/result': {
+        const child = e.type.startsWith('tool/ptc-')
+        const isResult = e.type === 'tool/result' || e.type === 'tool/ptc-dispatch'
+        const id = str(child ? d.subCallId : d.callId ?? m.source?.callId ?? m.toolCallId)
+        const callKey = JSON.stringify([turn?.id, child, id])
+        let row = id && isResult ? calls.get(callKey) : null
+        if (!row) {
+          const input = show(d.arguments, t)
+          let args = d.arguments
+          if (typeof args === 'string') {
+            try { args = JSON.parse(args) } catch { /* Preserve the literal arguments. */ }
+          }
+          row = add('tool', short(d.name) || t.toolResult, {
+            call: id, child, parent: child ? str(d.parentCallId) || str(d.rootCallId) : '',
+            state: 'running', at: isResult ? null : at,
+            preview: short(args?.description) || short(args?.command) || short(args?.file_path) || short(input)
+          }, { input, sourceText: str(args?.code) || str(args?.command) })
+          if (id && !isResult) calls.set(callKey, row)
+        }
+        if (isResult) {
+          const result = child ? d : m
+          row.state = result.isError || result.error ? 'failed' : 'done'
+          row.duration = duration(row.at, at)
+          const out = content(result.content, t) || show(result.error, t)
+          const item = details.get(row.id)
+          item.output = out.slice(0, 100000)
+          item.clipped ||= out.length > 100000
+          if (!row.preview) row.preview = short(out)
+          calls.delete(callKey)
+        }
+        break
+      }
+      case 'compaction/start':
+      case 'compaction/end':
+      case 'compaction/message':
+        add('meta', t.compaction, {}, { output: content(m.content, t) || str(d.summary) })
+        break
+      default: omitted++
+    }
+  }
+  for (const r of requests.values()) {
+    if (!r.matched) {
+      rows.push(r)
+      details.set(r.id, { record: r })
+    }
+  }
+  if (!rows.length) throw new ImportError(t.noEvents)
+  rows.sort((a, b) => a.seq - b.seq)
+  return { rows, details, title, model, requests: total, omitted }
+}

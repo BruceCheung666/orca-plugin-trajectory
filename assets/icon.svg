@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-label="Three connected timeline tracks">
+  <defs>
+    <linearGradient id="base" x1="0" y1="0" x2="0.82" y2="1">
+      <stop stop-color="#303261"/>
+      <stop offset="1" stop-color="#14172E"/>
+    </linearGradient>
+    <linearGradient id="track" x1="0" y1="0" x2="0.25" y2="1">
+      <stop stop-color="#BEA4FF"/>
+      <stop offset=".5" stop-color="#8D96FF"/>
+      <stop offset="1" stop-color="#52E6C5"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="58" fill="url(#base)"/>
+  <path d="M55 70h105c36 0 36 58 0 58H97c-36 0-36 58 0 58h104"
+    fill="none" stroke="url(#track)" stroke-width="22" stroke-linecap="round"/>
+  <circle cx="55" cy="70" r="18" fill="#E5DBFF"/>
+  <circle cx="201" cy="186" r="18" fill="#B2FFE1"/>
+</svg>

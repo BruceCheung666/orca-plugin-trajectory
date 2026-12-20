@@ -1,0 +1,26 @@
+{"type":"session","version":4,"id":"demo-cart","createdAt":1772241600000,"cwd":"/demo/cart","isSeeded":false,"delegationDepth":0,"agentPreset":"demo"}
+{"type":"session/title","seq":1,"time":1772241600000,"data":{"title":"Demo · Fix shipping for empty carts","source":{"kind":"fallback"},"messageSeqs":[3]}}
+{"type":"turn/start","seq":2,"time":1772241600000,"data":{"turn":1}}
+{"type":"user/message","seq":3,"time":1772241600000,"data":{"role":"user","content":[{"type":"text","text":"Why does an empty cart cost $6 to ship?"}],"source":{"kind":"user"},"id":"u1"}}
+{"type":"step/start","seq":4,"time":1772241600200,"data":{"turn":1,"step":1}}
+{"type":"assistant/message","seq":5,"time":1772241602080,"data":{"turn":1,"step":1,"message":{"role":"assistant","id":"a1","content":[{"type":"text","text":"I’ll run the shipping tests to reproduce it."}]},"usage":{"inputTokens":1320,"outputTokens":43}}}
+{"type":"tool/call","seq":6,"time":1772241602200,"data":{"turn":1,"step":1,"callId":"test-before","name":"bash","arguments":{"command":"pnpm test cart.test.ts","description":"Run the cart tests"}}}
+{"type":"tool/result","seq":7,"time":1772241605640,"data":{"turn":1,"step":1,"message":{"role":"tool","toolCallId":"test-before","source":{"callId":"test-before"},"isError":true,"content":[{"type":"text","text":"FAIL  cart.test.ts\n\nEmpty carts should ship for free\nExpected: 0\nReceived: 6\n\n1 failed · 7 passed"}],"id":"result-1"}}}
+{"type":"step/end","seq":8,"time":1772241605700,"data":{"turn":1,"step":1}}
+{"type":"step/start","seq":9,"time":1772241605800,"data":{"turn":1,"step":2}}
+{"type":"assistant/message","seq":10,"time":1772241607650,"data":{"turn":1,"step":2,"message":{"role":"assistant","id":"a2","content":[{"type":"text","text":"Empty carts also get the $6 fee for orders under $99."}]}}}
+{"type":"step/end","seq":11,"time":1772241607650,"data":{"turn":1,"step":2}}
+{"type":"turn/end","seq":12,"time":1772241607700,"data":{"turn":1,"reason":{"kind":"completed"}}}
+{"type":"turn/start","seq":13,"time":1772241609400,"data":{"turn":2}}
+{"type":"user/message","seq":14,"time":1772241609400,"data":{"role":"user","content":[{"type":"text","text":"Fix that case and rerun the tests."}],"source":{"kind":"user"},"id":"u2"}}
+{"type":"step/start","seq":15,"time":1772241609500,"data":{"turn":2,"step":1}}
+{"type":"assistant/message","seq":16,"time":1772241611140,"data":{"turn":2,"step":1,"message":{"role":"assistant","id":"a3","content":[{"type":"text","text":"I’ll return zero when the cart is empty."}]}}}
+{"type":"tool/call","seq":17,"time":1772241611200,"data":{"turn":2,"step":1,"callId":"fix-cart","name":"edit","arguments":{"file_path":"src/cart.ts","code":"if (items.length === 0) return 0"}}}
+{"type":"tool/result","seq":18,"time":1772241611830,"data":{"turn":2,"step":1,"message":{"role":"tool","toolCallId":"fix-cart","isError":false,"content":[{"type":"text","text":"Updated src/cart.ts"}],"id":"result-2"}}}
+{"type":"tool/call","seq":19,"time":1772241612000,"data":{"turn":2,"step":1,"callId":"test-after","name":"bash","arguments":{"command":"pnpm test cart.test.ts","description":"Rerun the shipping tests"}}}
+{"type":"tool/result","seq":20,"time":1772241614360,"data":{"turn":2,"step":1,"message":{"role":"tool","toolCallId":"test-after","isError":false,"content":[{"type":"text","text":"PASS  cart.test.ts\n\n✓ Free shipping for an empty cart\n✓ $6 shipping on orders under $99\n✓ Free shipping on orders of $99 or more\n\n8 passed"}],"id":"result-3"}}}
+{"type":"step/end","seq":21,"time":1772241614400,"data":{"turn":2,"step":1}}
+{"type":"step/start","seq":22,"time":1772241614500,"data":{"turn":2,"step":2}}
+{"type":"assistant/message","seq":23,"time":1772241616650,"data":{"turn":2,"step":2,"message":{"role":"assistant","id":"a4","content":[{"type":"text","text":"Shipping is now $0 for an empty cart. All 8 tests pass."}]}}}
+{"type":"step/end","seq":24,"time":1772241616650,"data":{"turn":2,"step":2}}
+{"type":"turn/end","seq":25,"time":1772241616700,"data":{"turn":2,"reason":{"kind":"completed"}}}

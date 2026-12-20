@@ -1,0 +1,788 @@
+import { icon, icons } from './icons.mjs'
+import { bad, organize, selectRows, chart } from './model.mjs'
+import { ImportError, MAX_BYTES, parseDSH } from './import.mjs'
+import { presentation, translateDocument } from './i18n.mjs'
+
+const hostLanguage = () => window.orca ? window.orca.locale : navigator.language
+let hostTag = hostLanguage()
+let language = presentation(hostTag)
+let { t } = language
+
+const ui = Object.fromEntries([...document.querySelectorAll('[id]')].map(e => [e.id, e]))
+const s = {
+  rows: [], sessions: [], scope: '', session: '', epoch: '', version: '', before: null,
+  earlier: 0, previous: null, imported: null, query: '', filter: 'all', folded: new Set(),
+  hidden: new Set(), active: null, detail: null, part: 'output', wrap: true, follow: true,
+  live: true, busy: false, olderBusy: false, pending: null, page: 0, failed: false
+}
+let data = organize([]), view = selectRows(data, '', 'all', s.folded, s.hidden)
+let timer, request, detailRequest, refreshGeneration = 0, detailGeneration = 0
+let frame = 0, toastTimer, workspaceSeen
+icons()
+translateDocument(document, language)
+ui.workspace.textContent = t.localSessions
+labelButton(ui.expand, t.expand)
+labelButton(ui.fold, t.foldAll)
+empty(t.reading)
+
+// Host exceptions may contain an untranslated diagnostic. Only show known, actionable messages.
+function explain(error, fallback) {
+  switch (error?.code) {
+    case 'workspace': case 'scope': case 'changed': case 'database': case 'busy':
+    case 'schema': case 'stale': case 'invalid': case 'timeout': case 'not_permitted': case 'rate_limited':
+      return t[error.code]
+    default: return fallback
+  }
+}
+
+function failedRequest(result) {
+  return Object.assign(new Error(result.message), { code: result.code })
+}
+
+function labelButton(button, label) {
+  button.title = label
+  button.setAttribute('aria-label', label)
+}
+
+function el(tag, cls, text) {
+  const e = document.createElement(tag)
+  if (cls) e.className = cls
+  if (text != null) e.textContent = text
+  return e
+}
+function button(title, name, action) {
+  const b = el('button')
+  labelButton(b, title)
+  b.append(icon(name))
+  b.onclick = event => { event.stopPropagation(); action() }
+  return b
+}
+function notice(text = '', info = false) {
+  ui.notice.hidden = !text
+  ui.notice.classList.toggle('info', info)
+  ui.notice.textContent = text
+}
+function toast(text) {
+  ui.toast.textContent = text
+  ui.toast.hidden = false
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => { ui.toast.hidden = true }, 2200)
+}
+function empty(title, message = '', importable = false) {
+  ui.emptyTitle.textContent = title
+  ui.emptyMsg.textContent = message
+  ui.choose.hidden = !importable
+  ui.empty.hidden = false
+}
+function liveButton() {
+  ui.live.classList.toggle('paused', !s.live)
+  ui.live.querySelector('span').textContent = s.live ? t.live : t.paused
+  labelButton(ui.live, s.live ? t.pause : t.resume)
+}
+function setListHeight() {
+  ui.list.style.height = view.height + 'px'
+  ui.older.hidden = !s.before || Boolean(s.imported)
+  ui.older.disabled = s.olderBusy
+  ui.older.textContent = s.olderBusy ? t.loading : t.older
+}
+function rebuild(tail = false) {
+  data = organize(s.rows, s.earlier, s.previous, t)
+  view = selectRows(data, s.query, s.filter, s.folded, s.hidden, t)
+  if (s.active && !view.list.some(item => (item.row ?? item.group?.head)?.id === s.active)) closeDetail()
+  else if (s.active) rebuildDetailButtons()
+  setListHeight()
+  ui.empty.hidden = view.list.length > 0
+  if (!view.list.length && s.rows.length) empty(t.noMatches, t.searchScope)
+  const foldText = data.groups.length && data.groups.every(g => s.folded.has(g.key)) ? t.unfoldAll : t.foldAll
+  labelButton(ui.fold, foldText)
+  ui.fold.disabled = view.searching
+  ui.matches.textContent = s.query ? t.matches(view.shown.length) : ''
+  ui.overview.hidden = !s.rows.length
+  ui.toolbar.hidden = !s.rows.length
+  ui.latest.hidden = Boolean(s.imported || s.active || s.query || s.filter !== 'all') || (s.follow && !s.pending)
+  ui.latest.lastChild.textContent = s.pending ? t.pending : t.latest
+  renderStats()
+  if (tail) {
+    s.follow = true
+    ui.feed.scrollTop = ui.feed.scrollHeight
+    ui.latest.hidden = true
+  }
+  renderWindow()
+  renderChart()
+}
+
+function renderStats() {
+  ui.counts.replaceChildren()
+  const add = (count, unit, cls = '') => {
+    const item = el('span', cls)
+    item.append(el('b', '', language.number(count)), ' ' + unit(count))
+    ui.counts.append(item)
+  }
+  add(data.groups.filter(g => g.head).length, t.turnUnit)
+  add(data.events.filter(r => r.kind === 'tool').length, t.toolUnit)
+  const issues = data.events.filter(bad).length
+  if (issues) add(issues, t.issueUnit, 'danger')
+  ui.counts.title = t.loadedStats
+  const axis = chart(data.events)
+  ui.span.textContent = axis.timed ? language.elapsed(axis.end - axis.start) : t.entries(data.events.length)
+  ui.span.title = axis.timed ? t.timeSpan : t.byOrder
+}
+
+function renderWindow() {
+  const scroll = Math.max(0, ui.feed.scrollTop - ui.list.offsetTop)
+  const top = scroll - 180, end = scroll + ui.feed.clientHeight + 180
+  const visible = view.list.filter(item => item.top + item.height >= top && item.top <= end)
+  const focused = document.activeElement?.closest('[data-row]')?.dataset.row
+  const nodes = []
+  for (const entry of visible) {
+    let e
+    if (entry.type === 'group') {
+      const g = entry.group
+      e = el('div', 'group' + (g.head?.id === s.active ? ' active' : ''))
+      const fold = button(g.label + ' · ' + (entry.closed ? t.expandTurn : t.collapseTurn), entry.closed ? 'right' : 'down', () => {
+        if (view.searching) { toast(t.clearTurns); return }
+        s.folded.has(g.key) ? s.folded.delete(g.key) : s.folded.add(g.key)
+        rebuild()
+      })
+      fold.className = 'groupBtn'
+      fold.setAttribute('aria-expanded', String(!entry.closed))
+      fold.append(el('span', 'cut', g.label), el('small', '', t.entries(entry.size)))
+      e.append(fold)
+      if (g.head) {
+        if (bad(g.head)) e.append(el('span', 'flag ' + g.head.state, t[g.head.state]))
+        const ctx = language.contextLabel(g.head.context)
+        if (ctx) {
+          const label = el('span', 'tag cut', t.context + ' ' + ctx)
+          label.title = t.turnUsage
+          e.append(label)
+        }
+        const info = button(t.turnDetails, 'turn', () => select(g.head.id))
+        info.className = 'groupInfo'
+        info.replaceChildren(el('span', g.head.state === 'running' ? 'running' : '', g.head.state === 'running' ? t.running : language.elapsed(g.head.duration)))
+        e.append(info)
+      }
+    } else {
+      const r = entry.row
+      e = el('div', ['row', r.kind, r.id === s.active ? 'active' : '', r.child ? 'nested' : '', bad(r) ? 'failure' : ''].filter(Boolean).join(' '))
+      e.dataset.row = r.id
+      const glyph = el('span', 'glyph')
+      glyph.append(icon(r.kind))
+      const role = r.parentId ? t.child : t.agent
+      const label = [r.title, r.child && role, t[r.state], r.preview].filter(Boolean).join(' · ')
+      const b = button(label, r.kind, () => select(r.id))
+      b.className = 'record'
+      b.dataset.id = r.id
+      b.replaceChildren()
+      const first = el('span', 'bar')
+      first.append(el('span', 'label cut', r.title))
+      if (r.state && (r.state !== 'done' || r.kind === 'tool')) first.append(el('span', 'flag ' + r.state, t[r.state]))
+      if (r.request) first.append(el('span', 'tag', '#' + r.request))
+      first.append(el('span', 'metric duration', r.state === 'running' ? '…' : language.elapsed(r.duration)))
+      const second = el('span', 'bar')
+      if (r.child) second.append(el('span', 'tag', role))
+      second.append(el('span', 'preview cut', r.preview || (r.kind === 'tool' ? t.showTool : t.showDetails)), el('span', 'metric', language.time(r.at)))
+      b.append(first, second)
+      e.append(glyph, b)
+      if (data.children.has(r.id)) {
+        const isClosed = s.hidden.has(r.id)
+        const toggle = button(isClosed ? t.expandChildren : t.collapseChildren, isClosed ? 'right' : 'down', () => {
+          if (view.searching) { toast(t.clearChildren); return }
+          isClosed ? s.hidden.delete(r.id) : s.hidden.add(r.id)
+          rebuild()
+        })
+        toggle.className = 'toggleChild'
+        toggle.setAttribute('aria-expanded', String(!isClosed))
+        toggle.append(el('span', '', data.children.get(r.id)))
+        e.append(toggle)
+      }
+    }
+    e.style.top = entry.top + 'px'
+    nodes.push(e)
+  }
+  ui.list.replaceChildren(...nodes)
+  if (focused) ui.list.querySelector('[data-row="' + CSS.escape(focused) + '"] button')?.focus({ preventScroll: true })
+}
+
+function jump(id) {
+  const r = data.lookup.get(id)
+  if (!r) return
+  const groupKey = r.group ?? r.turn
+  s.folded.delete(groupKey)
+  let p = r.parentId
+  for (let depth = 0; p && depth < 32; depth++) { s.hidden.delete(p); p = data.lookup.get(p)?.parentId }
+  rebuild()
+  const entry = view.list.find(x => x.row?.id === id || x.group?.head?.id === id)
+  if (entry) {
+    s.follow = false
+    ui.feed.scrollTop = ui.list.offsetTop + entry.top - 60
+    renderWindow()
+  }
+}
+
+let plot = { points: [], width: 0 }
+function renderChart() {
+  const canvas = ui.axis, width = canvas.clientWidth, height = 54
+  if (!width || ui.overview.hidden) return
+  const scale = devicePixelRatio || 1
+  canvas.width = Math.round(width * scale)
+  canvas.height = height * scale
+  const ctx = canvas.getContext('2d')
+  ctx.scale(scale, scale)
+  const style = getComputedStyle(document.documentElement)
+  const colors = { lane0: style.getPropertyValue('--user'), lane1: style.getPropertyValue('--bot'),
+    lane2: style.getPropertyValue('--tool'), bad: style.getPropertyValue('--bad'), live: style.getPropertyValue('--live') }
+  ctx.strokeStyle = style.getPropertyValue('--rule')
+  ctx.lineWidth = 1
+  for (let n = 0; n <= 4; n++) {
+    const x = Math.round(2 + (width - 4) * n / 4) + .5
+    ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke()
+  }
+  const axis = chart(data.events)
+  plot = { points: axis.points, width }
+  if (view.searching) {
+    const matches = new Set(view.shown.map(row => row.id))
+    plot.points = axis.points.filter(point => matches.has(point.id))
+  }
+  for (const p of plot.points) {
+    const x = 2 + p.x * (width - 5), y = p.lane * 18 + 5
+    ctx.fillStyle = colors[p.color]
+    ctx.globalAlpha = p.id === s.active ? 1 : .7
+    ctx.beginPath()
+    ctx.roundRect(Math.min(x, width - 3), y, Math.max(2, Math.min(p.w * (width - 5), width - x)), 8, 2)
+    ctx.fill()
+    if (p.id === s.active) {
+      ctx.globalAlpha = 1
+      ctx.strokeStyle = style.getPropertyValue('--fg')
+      ctx.stroke()
+    }
+  }
+  ctx.globalAlpha = 1
+  const labels = ui.scale.children
+  if (axis.timed) {
+    labels[0].textContent = language.time(axis.start)
+    labels[1].textContent = width > 215 ? language.time((axis.start + axis.end) / 2) : ''
+    labels[2].textContent = language.time(axis.end)
+  } else {
+    labels[0].textContent = t.order
+    labels[1].textContent = ''
+    labels[2].textContent = t.entries(data.events.length)
+  }
+}
+function nearest(event) {
+  const box = ui.axis.getBoundingClientRect()
+  const x = event.clientX - box.x, y = Math.floor((event.clientY - box.y) / 18)
+  const lane = plot.points.filter(p => p.lane === y)
+  const distance = p => {
+    const left = 2 + p.x * (plot.width - 5)
+    return Math.max(0, left - x, x - left - Math.max(2, p.w * (plot.width - 5)))
+  }
+  return lane.sort((a, b) => distance(a) - distance(b))[0]
+}
+ui.axis.onpointermove = e => {
+  const p = nearest(e), r = p && data.lookup.get(p.id)
+  if (!r) { ui.tip.hidden = true; return }
+  ui.tip.textContent = r.title + ' · ' + (t[r.state] || t.entry) + '\n' + language.time(r.at) + (r.duration != null ? ' · ' + language.elapsed(r.duration) : '')
+  ui.tip.hidden = false
+  ui.tip.style.left = Math.max(8, Math.min(e.clientX - 30, innerWidth - ui.tip.offsetWidth - 8)) + 'px'
+  ui.tip.style.top = Math.min(e.clientY + 14, innerHeight - ui.tip.offsetHeight - 8) + 'px'
+}
+ui.axis.onpointerleave = () => { ui.tip.hidden = true }
+ui.axis.onclick = e => { const p = nearest(e); if (p) { jump(p.id); void select(p.id) } }
+
+function sessions(snapshot) {
+  ui.sessionBar.hidden = !snapshot.sessions.length
+  const signature = JSON.stringify([language.lang, ...snapshot.sessions.map(chat => [chat.id, chat.title, chat.model])])
+  if (ui.sessions.dataset.signature === signature && ui.sessions.value === snapshot.session) return
+  ui.sessions.replaceChildren(...snapshot.sessions.map((chat, i) => {
+    const o = el('option', '', (chat.title || t.untitled + ' ' + (i + 1)) + (chat.model ? ' · ' + chat.model : ''))
+    o.value = chat.id
+    o.title = o.textContent
+    return o
+  }))
+  ui.sessions.value = snapshot.session ?? ''
+  ui.sessions.dataset.signature = signature
+}
+function wasCleared(snapshot) {
+  const prior = s.sessions.find(r => r.id === s.session)
+  const now = snapshot.sessions?.find(r => r.id === s.session)
+  return prior && now && prior.cleared !== now.cleared
+}
+function sessionRef() {
+  const current = s.sessions.find(r => r.id === s.session)
+  return { locale: language.lang, scope: s.scope, session: s.session, epoch: s.epoch, cleared: current?.cleared }
+}
+function commit(snapshot, tail) {
+  const changed = s.session !== snapshot.session || s.epoch !== snapshot.epoch || wasCleared(snapshot)
+  if (changed) {
+    s.folded.clear(); s.hidden.clear(); closeDetail()
+    s.before = null
+  }
+  s.rows = snapshot.rows ?? []
+  s.scope = snapshot.scope
+  s.sessions = snapshot.sessions ?? []
+  s.session = snapshot.session ?? ''
+  s.epoch = snapshot.epoch ?? ''
+  s.version = snapshot.version ?? ''
+  s.before = snapshot.before
+  s.earlier = snapshot.earlier ?? 0
+  s.previous = snapshot.previous
+  s.pending = null
+  s.failed = false
+  ui.workspace.textContent = snapshot.workspace || t.localWorkspace
+  sessions(snapshot)
+  notice(snapshot.limited ? t.limited : '')
+  rebuild(tail)
+  if (!s.rows.length) empty(t.noChats, t.startChat, true)
+  if (s.active) {
+    const row = data.lookup.get(s.active)
+    if (!row) closeDetail()
+    else if (!s.detail || s.detail.record.rev !== row.rev || s.detail.record.seq !== row.seq || row.state === 'running') void select(s.active, true)
+  }
+}
+function schedule(failed = false) {
+  clearTimeout(timer)
+  if (window.orca?.plugin?.request && !s.imported && s.live) timer = setTimeout(() => void refresh(), failed ? 7000 : 2000)
+}
+async function refresh(force = false, initial = false) {
+  if (syncLanguage() || s.imported || (s.busy && !force)) return
+  request?.abort()
+  const controller = request = new AbortController()
+  const generation = ++refreshGeneration
+  s.busy = true
+  ui.refresh.disabled = true
+  let failed = false
+  try {
+    if (!window.orca?.plugin?.request) {
+      empty(t.unavailable, t.outsideOrca, true)
+      return
+    }
+    const input = initial || !s.session ? {} : {
+      scope: s.scope, session: s.session, ...(s.epoch ? { epoch: s.epoch } : {}),
+      ...(!force && s.version ? { version: s.pending?.version ?? s.version } : {})
+    }
+    const result = await orca.plugin.request('snapshot', { ...input, locale: language.lang }, { signal: controller.signal, timeoutMs: 6000 })
+    if (controller.signal.aborted || generation !== refreshGeneration) return
+    if (!result.ok) {
+      if (['changed', 'stale'].includes(result.code) && !initial) {
+        reset(); empty(t.reloading)
+        return void refresh(true, true)
+      }
+      if (['changed', 'stale', 'scope', 'workspace'].includes(result.code)) {
+        reset()
+        empty(t.unavailable, explain(result, t.readFailed), true)
+        schedule(true)
+        return
+      }
+      throw failedRequest(result)
+    }
+    if (wasCleared(result)) { commit(result, true); return }
+    if (result.unchanged) {
+      sessions(result)
+      notice()
+      s.failed = false
+      return
+    }
+    if (!force && !initial && (!s.follow || s.active || s.query || s.filter !== 'all') && s.session === result.session && s.epoch === result.epoch) {
+      const old = s.active && data.lookup.get(s.active)
+      const updated = result.rows?.find(r => r.id === s.active)
+      if (old && updated && (old.rev !== updated.rev || old.state === 'running')) void select(s.active, true)
+      s.pending = result
+      ui.latest.hidden = Boolean(s.active || s.query || s.filter !== 'all')
+      ui.latest.lastChild.textContent = t.pending
+      return
+    }
+    commit(result, force || initial || s.follow)
+  } catch (error) {
+    if (controller.signal.aborted || generation !== refreshGeneration) return
+    failed = true; s.failed = true
+    const msg = explain(error, t.readFailed)
+    if (s.rows.length) notice(t.autoFailed + ' ' + msg)
+    else empty(t.unavailable, msg, true)
+  } finally {
+    if (generation === refreshGeneration) {
+      s.busy = false; ui.refresh.disabled = false; schedule(failed)
+    }
+  }
+}
+async function older() {
+  if (!s.before || s.olderBusy || s.imported) return
+  s.live = false; liveButton(); clearTimeout(timer); request?.abort()
+  s.olderBusy = true; setListHeight()
+  const page = ++s.page
+  try {
+    const oldHeight = ui.feed.scrollHeight, oldTop = ui.feed.scrollTop
+    const result = await orca.plugin.request('snapshot', {
+      ...sessionRef(), before: s.before
+    }, { timeoutMs: 6000 })
+    if (page !== s.page) return
+    if (!result.ok || wasCleared(result)) {
+      if (wasCleared(result) || ['changed', 'stale', 'scope', 'workspace'].includes(result.code)) {
+        reset(); empty(t.reloading); void refresh(true, true); return
+      }
+      throw failedRequest(result)
+    }
+    const seen = new Set(s.rows.map(r => r.id))
+    s.rows = [...result.rows.filter(r => !seen.has(r.id)), ...s.rows]
+    s.before = result.before; s.earlier = result.earlier; s.previous = result.previous
+    s.follow = false
+    rebuild()
+    ui.feed.scrollTop = oldTop + ui.feed.scrollHeight - oldHeight
+    renderWindow()
+    toast(t.historyLoaded)
+  } catch (error) {
+    if (page === s.page) notice(explain(error, t.historyFailed))
+  } finally {
+    if (page === s.page) { s.olderBusy = false; setListHeight() }
+  }
+}
+
+function reveal(id) {
+  const entry = view.list.find(x => x.row?.id === id || x.group?.head?.id === id)
+  if (!entry) return
+  const top = ui.list.offsetTop + entry.top, end = top + entry.height
+  if (top < ui.feed.scrollTop) ui.feed.scrollTop = top
+  else if (end > ui.feed.scrollTop + ui.feed.clientHeight) ui.feed.scrollTop = end - ui.feed.clientHeight
+}
+
+function closeDetail() {
+  detailGeneration++
+  detailRequest?.abort()
+  s.active = null; s.detail = null
+  ui.inspector.hidden = true
+  ui.latest.hidden = Boolean(s.imported || s.query || s.filter !== 'all') || (s.follow && !s.pending)
+  document.body.classList.remove('big')
+  ui.expand.replaceChildren(icon('expand'))
+  labelButton(ui.expand, t.expand)
+  ui.detail.replaceChildren()
+  ui.parts.replaceChildren()
+  ui.name.textContent = ''
+  ui.name.removeAttribute('title')
+  rebuildDetailButtons()
+  renderWindow(); renderChart()
+}
+async function select(id, updating = false) {
+  const row = data.lookup.get(id)
+  if (!row) return
+  detailRequest?.abort()
+  const controller = detailRequest = new AbortController(), generation = ++detailGeneration
+  s.active = id
+  ui.inspector.hidden = false
+  ui.latest.hidden = true
+  if (!updating) reveal(id)
+  ui.kind.replaceChildren(icon(row.kind))
+  detailHeading(row)
+  rebuildDetailButtons()
+  renderWindow(); renderChart()
+  if (!updating) { s.detail = null; ui.detail.textContent = t.loadingDetails; ui.warning.hidden = true; ui.parts.replaceChildren() }
+  try {
+    const result = s.imported ? { ok: true, ...s.imported.details.get(id) } :
+      await orca.plugin.request('detail', { ...sessionRef(), id },
+        { signal: controller.signal, timeoutMs: 6000 })
+    if (generation !== detailGeneration || controller.signal.aborted) return
+    if (!result.ok) {
+      if (['changed', 'stale', 'scope', 'workspace'].includes(result.code)) {
+        reset(); empty(t.reloading); void refresh(true, true); return
+      }
+      throw failedRequest(result)
+    }
+    if (!result.record) {
+      ui.detail.textContent = t.noDetails
+      ui.copy.disabled = true
+      return
+    }
+    s.detail = result
+    if (!updating) {
+      s.part = initialPart(row, result)
+      ui.detail.scrollTo(0, 0)
+    }
+    renderDetail()
+  } catch (error) {
+    if (controller.signal.aborted || generation !== detailGeneration) return
+    ui.detail.textContent = explain(error, t.detailFailed)
+    ui.copy.disabled = true
+  }
+}
+function initialPart(row, detail) {
+  if (row.kind === 'user' || row.kind === 'prompt' || (row.kind === 'meta' && detail.input)) return 'input'
+  if (row.kind !== 'tool' || (bad(row) && detail.output)) return 'output'
+  if (detail.sourceText) return 'sourceText'
+  return detail.input ? 'input' : 'output'
+}
+function rebuildDetailButtons() {
+  const idx = view.shown.findIndex(r => r.id === s.active)
+  ui.prev.disabled = idx <= 0
+  ui.next.disabled = idx < 0 || idx >= view.shown.length - 1
+}
+function detailHeading(row) {
+  const n = data.lookup.get(row.id)?.number
+  ui.name.textContent = row.kind === 'turn' && n != null ? t.turnNumber(n) : row.title
+  ui.name.title = ui.name.textContent
+  ui.state.textContent = t[row.state] || ''
+  ui.state.className = row.state
+}
+function renderDetail() {
+  const d = s.detail
+  if (!d) return
+  const r = d.record
+  detailHeading(r)
+  const tabs = []
+  if (d.sourceText) tabs.push(['sourceText', t.source])
+  if (d.input || r.kind === 'tool' || r.kind === 'user' || r.kind === 'prompt') tabs.push(['input', r.kind === 'tool' ? t.arguments : t.input])
+  if (d.output || r.kind === 'assistant' || r.kind === 'tool' || r.kind === 'diff' || r.kind === 'turn') tabs.push(['output', r.kind === 'assistant' ? t.message : t.result])
+  tabs.push(['timing', t.details])
+  if (!tabs.some(([id]) => id === s.part)) s.part = tabs[0][0]
+  ui.parts.replaceChildren(...tabs.map(([id, name]) => {
+    const b = el('button', '', name)
+    b.setAttribute('aria-pressed', String(id === s.part))
+    b.onclick = () => { s.part = id; renderDetail(); ui.detail.scrollTo(0, 0) }
+    return b
+  }))
+  const warnings = []
+  if (d.unavailable) warnings.push(t.compressed)
+  if (r.truncated) warnings.push(t.truncated)
+  if (d.clipped) warnings.push(t.clipped)
+  ui.warning.hidden = !warnings.length
+  ui.warning.textContent = warnings.join(' ')
+  ui.copy.disabled = s.part === 'timing' || !d[s.part]
+  ui.wrap.hidden = s.part === 'timing'
+  ui.wrap.setAttribute('aria-pressed', String(s.wrap))
+  if (s.part === 'timing') {
+    const facts = [
+      [t.recordedAt, language.when(r.at)], [t.duration, language.elapsed(r.duration)], [t.status, t[r.state] || t.notRecorded],
+      [t.sequence, r.seq ?? t.notRecorded]
+    ]
+    if (r.step != null) facts.push([t.step, r.step])
+    if (r.request != null) facts.push([t.request, r.request])
+    if (r.rev != null) facts.push([t.revision, r.rev])
+    if (r.exitCode != null) facts.push([t.exitCode, r.exitCode])
+    if (r.bytes != null) facts.push([t.bytes, t.byteCount(r.bytes, language.number(r.bytes))])
+    if (r.call) facts.push([t.callId, r.call])
+    if (r.child) facts.push([t.relation, r.parent ? t.child : t.agent])
+    if (r.parent) facts.push([t.parentId, r.parent])
+    if (r.agent) facts.push([t.agentId, r.agent])
+    const ctx = language.contextLabel(r.context)
+    if (ctx) facts.push([t.usage, ctx])
+    for (const key of ['inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens', 'reasoningTokens']) {
+      if (r.usage?.[key] != null) facts.push([t[key], language.number(r.usage[key])])
+    }
+    const list = el('dl')
+    for (const [k, value] of facts) list.append(el('dt', '', k), el('dd', '', value))
+    ui.detail.replaceChildren(list)
+  } else {
+    const pre = el('pre', [s.wrap ? '' : 'nowrap', s.part === 'output' && r.kind === 'assistant' ? 'prose' : ''].filter(Boolean).join(' '),
+      d[s.part] || (s.part === 'output' && r.state === 'running' ? t.waitingResult : t.missingPart))
+    ui.detail.replaceChildren(pre)
+  }
+}
+function move(delta) {
+  const idx = view.shown.findIndex(r => r.id === s.active)
+  const r = view.shown[idx + delta]
+  if (r) { jump(r.id); void select(r.id) }
+}
+
+function reset() {
+  request?.abort(); detailRequest?.abort()
+  refreshGeneration++; s.page++; clearTimeout(timer); clearTimeout(toastTimer)
+  ui.toast.hidden = true
+  s.rows = []; s.sessions = []; s.session = ''; s.scope = ''; s.epoch = ''; s.version = ''
+  s.before = null; s.earlier = 0; s.previous = null; s.pending = null; s.busy = false; s.olderBusy = false
+  s.follow = true; s.folded.clear(); s.hidden.clear()
+  closeDetail()
+  notice()
+  s.query = ''; s.filter = 'all'
+  ui.query.value = ''; ui.searchbar.hidden = true
+  for (const b of ui.toolbar.querySelectorAll('[data-filter]')) b.setAttribute('aria-pressed', String(b.dataset.filter === 'all'))
+  rebuild()
+  ui.sessionBar.hidden = true
+  ui.workspace.textContent = t.localSessions
+  ui.sessions.replaceChildren()
+  delete ui.sessions.dataset.signature
+  ui.tip.hidden = true
+  ui.refresh.disabled = false
+}
+ui.older.onclick = () => void older()
+ui.live.onclick = () => {
+  if (s.imported) return
+  s.live = !s.live; liveButton()
+  if (s.live) { s.follow = true; void refresh(true) }
+  else { request?.abort(); clearTimeout(timer) }
+}
+ui.refresh.onclick = () => {
+  if (s.imported) { rebuild(true); return }
+  s.page++; s.olderBusy = false
+  s.follow = true
+  void refresh(true)
+}
+ui.sessions.onchange = () => {
+  const id = ui.sessions.value, scope = s.scope
+  reset()
+  s.session = id; s.scope = scope
+  s.live = true; liveButton(); empty(t.switching); void refresh(true)
+}
+ui.latest.onclick = () => {
+  s.follow = true
+  if (s.active) closeDetail()
+  if (s.pending) commit(s.pending, true)
+  else rebuild(true)
+  if (!s.imported && !s.live) { s.live = true; liveButton(); void refresh(true) }
+}
+ui.feed.addEventListener('scroll', () => {
+  if (frame) return
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    s.follow = !s.query && s.filter === 'all' && ui.feed.scrollHeight - ui.feed.scrollTop - ui.feed.clientHeight < 45
+    ui.latest.hidden = Boolean(s.imported || s.active || s.query || s.filter !== 'all') || (s.follow && !s.pending)
+    renderWindow()
+  })
+}, { passive: true })
+for (const b of ui.toolbar.querySelectorAll('[data-filter]')) {
+  b.onclick = () => {
+    s.filter = b.dataset.filter
+    for (const n of ui.toolbar.querySelectorAll('[data-filter]')) n.setAttribute('aria-pressed', String(n === b))
+    s.follow = false
+    rebuild()
+    ui.feed.scrollTop = 0
+  }
+}
+ui.find.onclick = () => {
+  if (!ui.searchbar.hidden) { ui.clear.click(); return }
+  ui.searchbar.hidden = false
+  ui.query.focus()
+}
+ui.query.oninput = () => { s.query = ui.query.value; s.follow = false; rebuild(); ui.feed.scrollTop = 0 }
+ui.clear.onclick = () => { s.query = ''; ui.query.value = ''; ui.searchbar.hidden = true; rebuild(); ui.find.focus() }
+ui.fold.onclick = () => {
+  const keys = data.groups.map(g => g.key), close = !keys.every(k => s.folded.has(k))
+  if (view.searching) { toast(t.clearTurns); return }
+  s.folded = close ? new Set(keys) : new Set()
+  rebuild()
+}
+ui.close.onclick = closeDetail
+ui.expand.onclick = () => {
+  const big = document.body.classList.toggle('big')
+  ui.expand.replaceChildren(icon(big ? 'shrink' : 'expand'))
+  labelButton(ui.expand, big ? t.shrink : t.expand)
+}
+ui.prev.onclick = () => move(-1)
+ui.next.onclick = () => move(1)
+ui.wrap.onclick = () => { s.wrap = !s.wrap; renderDetail() }
+ui.copy.onclick = async () => {
+  const text = s.detail?.[s.part]
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    toast(t.copied)
+  } catch {
+    // The isolated frame may have clipboard disabled by the host.
+    const pre = ui.detail.querySelector('pre')
+    if (!pre) return
+    const selection = getSelection(), range = document.createRange()
+    range.selectNodeContents(pre); selection.removeAllRanges(); selection.addRange(range)
+    toast(t.manualCopy)
+  }
+}
+function importedHeader() {
+  const { requests, omitted } = s.imported
+  ui.workspace.textContent = t.offline
+  notice([t.preview, t.requests(requests), omitted && t.omitted(omitted)].filter(Boolean).join(' · '), true)
+}
+ui.import.onclick = ui.choose.onclick = () => ui.file.click()
+ui.file.onchange = async () => {
+  const file = ui.file.files[0]
+  ui.file.value = ''
+  if (!file) return
+  if (file.size > MAX_BYTES) { toast(t.tooLarge); return }
+  try {
+    const source = await file.text()
+    const imported = parseDSH(source, t)
+    reset()
+    s.imported = { ...imported, source }
+    s.rows = imported.rows
+    s.live = false
+    liveButton()
+    ui.live.hidden = true
+    ui.importBar.hidden = false
+    ui.fileLabel.textContent = imported.title || file.name
+    ui.fileLabel.title = file.name
+    importedHeader()
+    rebuild(true)
+  } catch (error) { toast(error instanceof ImportError ? error.message : t.importFailed) }
+}
+ui.local.onclick = () => {
+  s.imported = null
+  reset()
+  s.live = true; liveButton()
+  ui.live.hidden = false; ui.importBar.hidden = true
+  empty(t.reading)
+  void refresh(true, true)
+}
+document.addEventListener('keydown', event => {
+  const input = /INPUT|TEXTAREA|SELECT/.test(event.target.tagName)
+  if (event.key === 'Escape') {
+    if (!ui.inspector.hidden) { closeDetail(); ui.feed.focus() }
+    else if (!ui.searchbar.hidden) ui.clear.click()
+    return
+  }
+  if (input || event.metaKey || event.ctrlKey || event.altKey) return
+  if (event.key === '/') { event.preventDefault(); ui.searchbar.hidden = false; ui.query.focus() }
+  if (s.active && ['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    event.preventDefault(); move(event.key === 'ArrowDown' ? 1 : -1)
+  }
+})
+// Orca sends its locale with the initial theme, sometimes after this module runs.
+function syncLanguage() {
+  const tag = hostLanguage()
+  if (tag === hostTag) return false
+  hostTag = tag
+  const next = presentation(tag)
+  if (next.lang === language.lang) return false
+  language = next
+  t = next.t
+  translateDocument(document, language)
+  liveButton()
+  labelButton(ui.expand, document.body.classList.contains('big') ? t.shrink : t.expand)
+  ui.tip.hidden = true
+  ui.toast.hidden = true
+  if (s.imported) {
+    const { source } = s.imported
+    s.imported = { ...parseDSH(source, t), source }
+    s.rows = s.imported.rows
+    importedHeader()
+    rebuild()
+    if (s.active) {
+      s.detail = s.imported.details.get(s.active)
+      renderDetail()
+    }
+  } else {
+    // Invalidate in-flight responses and cached labels, retaining the selected chat.
+    const { session, scope } = s
+    reset()
+    s.session = session
+    s.scope = scope
+    empty(t.reading)
+    void refresh(true)
+  }
+  return true
+}
+window.orca?.on?.('theme', syncLanguage)
+window.addEventListener('languagechange', syncLanguage)
+window.addEventListener('focus', syncLanguage)
+document.addEventListener('visibilitychange', syncLanguage)
+const resize = new ResizeObserver(() => {
+  if (s.active && !document.body.classList.contains('big')) reveal(s.active)
+  renderWindow()
+  renderChart()
+})
+resize.observe(ui.feed); resize.observe(ui.plot)
+new MutationObserver(renderChart).observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style'] })
+if (window.orca?.on) orca.on('workspace.changed', ({ context }) => {
+  const id = context?.workspaceId
+  if (id && id === workspaceSeen) return
+  workspaceSeen = id
+  if (s.imported) return
+  reset(); empty(t.reading)
+  void refresh(true, true)
+})
+window.addEventListener('pagehide', () => { request?.abort(); detailRequest?.abort(); clearTimeout(timer); resize.disconnect() })
+liveButton()
+void refresh(true, true)

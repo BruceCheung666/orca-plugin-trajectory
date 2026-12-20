@@ -1,0 +1,277 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { DatabaseSync } from 'node:sqlite'
+import { zstdCompressSync } from 'node:zlib'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { readJournal } from '../src/journal.mjs'
+import activate from '../src/worker.mjs'
+import { contextFact, project } from '../src/project.mjs'
+import { organize, chart, selectRows } from '../panel/model.mjs'
+import { parseDSH } from '../panel/import.mjs'
+
+function fixture(t) {
+  const path = mkdtempSync(join(tmpdir(), 'test-trajectory-'))
+  const file = join(path, 'agent-session-domain.db')
+  const db = new DatabaseSync(file)
+  t.after(() => { db.close(); rmSync(path, { recursive: true, force: true }) })
+  db.exec(`
+    CREATE TABLE journal_chat_state(session_id TEXT PRIMARY KEY, workspace_id, epoch, last_sequence, last_activity_at,
+      context_boundary INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE agent_session_records(session_id TEXT PRIMARY KEY, record_json);
+    CREATE TABLE agent_session_store_meta(key TEXT PRIMARY KEY);
+    CREATE TABLE journal_items(session_id, epoch, item_id, sequence, sequence_index, ordinal, revision, hidden, root,
+      turn_item_id, lifecycle_state, context_clear, kind, message_role, payload_json, output_blob);
+    CREATE TABLE journal_text_tail(session_id, epoch, item_id, seq, text);
+  `)
+  const here = 'project::/here'
+  function chat(id, workspace = here, host = 'local', recordWorkspace = workspace) {
+    db.prepare("INSERT INTO journal_chat_state VALUES(?,?,'a',300,10,0)").run(id, workspace)
+    db.prepare('INSERT INTO agent_session_records VALUES(?,?)').run(id, JSON.stringify({
+      conversationName:'sample', provider:'test', location:{workspaceId:recordWorkspace, executionHostId:host}
+    }))
+  }
+  const item = db.prepare('INSERT INTO journal_items VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+  function put(id, seq, body, opts = {}) {
+    item.run(opts.session ?? 's', opts.epoch ?? 'a', id, seq, opts.index ?? 0, opts.ordinal ?? seq,
+      1, opts.hidden ?? 0, opts.root ?? 1, opts.turn ?? null, body.state ?? null, opts.clear ?? 0,
+      body.kind, body.role ?? null, JSON.stringify({observedAt:seq * 100, itemId:id, body}), opts.blob ?? null)
+  }
+  const user = { kind: 'message', role: 'user', blocks: [{ type: 'text', text: 'hello' }] }
+  chat('s')
+  put('u', 1, user)
+  const snap = (input = {}) => readJournal(file, here, input)
+  const detail = (id, rest = {}) => readJournal(file, here, {session:'s',epoch:'a',id,...rest},true)
+  return { chat, put, file, db, here, user, snap, detail }
+}
+
+test('工作进程只读宿主提供的本地日志，焦点改变时丢弃已读取的结果', async t => {
+  const { file, here, chat, put, user } = fixture(t)
+  chat('elsewhere', 'project::/elsewhere')
+  put('elsewhere-message', 1, user, { session: 'elsewhere' })
+  const saved = process.env.ORCA_USER_DATA_PATH
+  t.after(() => {
+    if (saved === undefined) delete process.env.ORCA_USER_DATA_PATH
+    else process.env.ORCA_USER_DATA_PATH = saved
+  })
+  const handlers = new Map()
+  let workspace = here
+  let switchDuringRead = false
+  activate({
+    host: {
+      async call(method) {
+        if (method === 'workspace.list') {
+          return { workspaces: [{ id: here, hostId: 'local', projectId: 'project', path: '/here' }] }
+        }
+        assert.equal(method, 'workspace.readContext')
+        const context = { workspaceId: workspace, displayName: '示例工程' }
+        if (switchDuringRead) workspace = 'project::/elsewhere'
+        return context
+      }
+    },
+    panels: { handle: (method, handler) => handlers.set(method, handler) }
+  })
+  const request = (name, input) => handlers.get(name)(input, {})
+  process.env.ORCA_USER_DATA_PATH = 'relative'
+  assert.equal((await request('snapshot', {})).code, 'database')
+  process.env.ORCA_USER_DATA_PATH = dirname(file)
+  const page = await request('snapshot', { workspace: 'project::/elsewhere', path: '/other' })
+  assert.equal(page.ok, true)
+  assert.deepEqual(page.sessions.map(row => row.id), ['s'])
+  const ref = { scope: page.scope, session: page.session, epoch: page.epoch, cleared: page.sessions[0].cleared }
+  const detail = await request('detail', { ...ref, id: 'u' })
+  assert.equal(detail.input, 'hello')
+  assert.equal(detail.record.title, 'User')
+  const localized = await request('snapshot', {locale: 'zh-Hant'})
+  assert.equal(localized.rows[0].title, '使用者')
+  assert.equal(localized.workspace, '示例工程')
+  const item = await request('detail', { ...ref, id: 'u', locale: 'zh-CN' })
+  assert.equal(item.record.title, '用户')
+  assert.equal(item.input, 'hello')
+  assert.equal((await request('detail', { ...ref, session: 'elsewhere', id: 'elsewhere-message' })).code, 'stale')
+  switchDuringRead = true
+  const changed = await request('snapshot', ref)
+  assert.equal(changed.code, 'changed')
+  assert.equal(changed.rows, undefined)
+})
+
+test('只显示当前工作区与当前代际，排除已遗忘、已清空、隐藏和跨主机的记录', async t => {
+  const { chat, put, file, db, here, user, snap, detail } = fixture(t)
+  chat('other', 'project::/elsewhere')
+  chat('remote', here, 'ssh:x')
+  chat('forgotten')
+  chat('conflict', here, 'local', 'project::/different')
+  chat('empty')
+  for (const session of ['other','remote','forgotten','conflict']) put('u', 1, user, {session})
+  db.prepare("INSERT INTO agent_session_store_meta VALUES('journal.forgotten-chat:forgotten')").run()
+  put('c',2,{kind:'status',text:'clear'},{clear:1})
+  put('hidden',3,user,{hidden:1})
+  put('old',4,user,{epoch:'old'})
+  put('private',5,{kind:'message',role:'reasoning',blocks:[{type:'text',text:'hidden'}]})
+  put('fresh',6,user)
+  const initial = readFileSync(file)
+  const page = await snap()
+  assert.deepEqual(page.sessions.map(x => x.id), ['s'])
+  assert.deepEqual(page.rows.map(r => r.id), ['fresh'])
+  for (const id of ['u','c','old','hidden','private']) assert.equal(await detail(id), null)
+  for (const session of ['other','remote','forgotten','conflict']) assert.equal(await detail('u',{session}), null)
+  assert.equal(await detail('fresh',{epoch:'old'}), null)
+  assert.equal(await detail("' OR 1=1 --"), null)
+  assert.equal(await snap({session:'other'}),null)
+  assert.deepEqual(readFileSync(file), initial)
+})
+
+test('相同序号以子序号和顺序分页，整轮跨页时不会丢失开头和归属', async t => {
+  const { put, snap } = fixture(t)
+  put('turn',2,{kind:'turn',userItemId:'u',startedAt:190,state:'running'})
+  for (let i=0;i<244;i++) put('t'+i, 3+Math.floor(i/4), {kind:'tool-call',name:'bash',state:'completed',durationMs:0},
+    {turn:'turn',index:Math.floor(i%4/2),ordinal:3+i})
+  const a = await snap()
+  const b = await snap({session:'s',epoch:'a',before:a.before})
+  const c = await snap({session:'s',epoch:'a',before:b.before})
+  assert.equal(a.rows.length, 120)
+  assert.equal(a.previous.id, 'turn')
+  const other = await snap({session:'s', epoch:'a', before:a.before, locale:'zh-TW'})
+  assert.equal(other.previous.title, '回合')
+  assert.equal(other.rows[0].title, 'bash')
+  assert.equal(a.earlier, 1)
+  assert.equal(c.before, null)
+  const all = [...c.rows,...b.rows,...a.rows]
+  assert.deepEqual(all.map(r=>r.id), ['u','turn',...Array.from({length:244},(_,i)=>'t'+i)])
+  const { groups } = organize(all)
+  assert.equal(groups.length, 1)
+  assert.equal(groups[0].rows[0].id, 'u')
+  assert.equal(groups[0].rows.at(-1).duration, 0)
+  assert.equal(groups[0].head.duration, null)
+  assert.equal((await snap({session:'s',epoch:'a',version:a.version})).unchanged,true)
+})
+
+test('恢复已压缩的工具结果、差异和流式文本，损坏的压缩块仅影响自身', async t => {
+  const { put, db, snap, detail } = fixture(t)
+  const text = '返回的结果\n'.repeat(1500)
+  const bytes = Buffer.from(JSON.stringify(text))
+  const output = { head:'', byteLength:Buffer.byteLength(text), truncated:true,
+    stored:{truncated:false,jsonBytes:bytes.length} }
+  const blob = Buffer.concat([Buffer.of(1), zstdCompressSync(bytes)])
+  const tool = {kind:'tool-call',name:'run',input:{command:'echo ok'},state:'completed',durationMs:25,output}
+  put('good',2,tool,{blob})
+  put('bad',3,tool,{blob:Buffer.of(1,2,3)})
+  put('diff',4,{kind:'diff',path:'file',patch:output},{blob})
+  put('msg',5,{kind:'message',role:'assistant',blocks:[{type:'text',text:'你好'}]})
+  db.exec("INSERT INTO journal_text_tail VALUES ('s','a','msg',1,'过去'),('s','a','msg',3,'！'),('s','a','msg',2,'呀')")
+  const s = await snap()
+  assert(!JSON.stringify(s.rows).includes('返回的结果'))
+  assert.equal((await detail('good')).output,text)
+  assert.equal((await detail('diff')).output,text)
+  assert.equal((await detail('bad')).unavailable,true)
+  assert.equal((await detail('msg')).output,'你好呀！')
+  assert.equal((await detail('good')).record.truncated,false)
+  assert.equal((await detail('good')).sourceText,'echo ok')
+})
+
+test('实时版本变化和上下文清空均使快照失效', async t => {
+  const { put, db, snap, user } = fixture(t)
+  const {epoch,session,version} = await snap()
+  assert((await snap({session,epoch,version})).unchanged)
+  db.exec('UPDATE journal_chat_state SET last_sequence=301')
+  const fresh = await snap({session,epoch,version})
+  assert.equal(fresh.rows.length,1)
+  put('clear',2,{kind:'status'},{clear:1})
+  assert.equal(await snap({session,epoch,version:fresh.version}),null)
+  put('new',3,user)
+  assert.deepEqual((await snap({session,epoch,version:fresh.version})).rows.map(r=>r.id),['new'])
+})
+
+test('替换上下文后，旧详情和旧分页不能命中新记录', async t => {
+  const { put, db, snap, user, detail } = fixture(t)
+  const old = await snap()
+  const ref = { session: old.session, epoch: old.epoch, cleared: old.sessions[0].cleared }
+  db.exec('UPDATE journal_chat_state SET context_boundary = 2')
+  put('new', 3, user)
+  const current = await snap()
+  assert.deepEqual(current.rows.map(row => row.id), ['new'])
+  assert.equal(await detail('u'), null)
+  assert.equal(await detail('new', ref), null)
+  assert.equal(await snap({ ...ref, before: [5, 0, 5] }), null)
+  assert.equal((await detail('new', { cleared: 2 })).record.id, 'new')
+})
+
+test('示例可以离线预览，异常筛选只定位到首次测试', () => {
+  const text = readFileSync(new URL('../examples/session.v4.jsonl', import.meta.url), 'utf8')
+  const sample = parseDSH(text)
+  const groups = organize(sample.rows)
+  assert.equal(groups.groups.length, 2)
+  assert.equal(sample.requests, 4)
+  assert.equal(sample.omitted, 0)
+  const failures = selectRows(groups, '', 'bad', new Set(), new Set()).shown
+  assert.deepEqual(failures.map(row => row.call), ['test-before'])
+  assert.match(sample.details.get(failures[0].id).output, /Received: 6/)
+  const after = groups.events.find(row => row.call === 'test-after')
+  assert.equal(after.duration, 2360)
+  assert.match(sample.details.get(after.id).output, /8 passed/)
+})
+
+test('离线预览为缺少结果的调用标注结束状态，提示超长参数已截断', () => {
+  const events = [
+    { type: 'session', version: 4 },
+    { type: 'turn/start', data: { turn: 1 } },
+    { type: 'tool/call', data: { callId: 'a', name: 'read', arguments: { path: 'x'.repeat(100001) } } },
+    { type: 'turn/end', data: { reason: { kind: 'completed' } } },
+    { type: 'turn/start', data: { turn: 2 } },
+    { type: 'tool/call', data: { callId: 'a', name: 'read' } },
+    { type: 'turn/end', data: { reason: { kind: 'interrupted' } } }
+  ]
+  const { rows, details } = parseDSH(events.map(event => JSON.stringify(event)).join('\n'))
+  const calls = rows.filter(row => row.kind === 'tool')
+  assert.deepEqual(calls.map(row => row.state), ['unknown', 'interrupted'])
+  const first = details.get(calls[0].id)
+  assert.equal(first.input.length, 100000)
+  assert.ok(first.clipped)
+})
+
+test('区分轮次结论和工具状态，保留中断、缺失时长和上下文估算', () => {
+  const r = {root:1,item_id:'a',revision:1,sequence:2}
+  const row = body => project({observedAt:100,body}, r, false)
+  assert.equal(row({kind:'turn',state:'completed'}).state,'ended')
+  assert.equal(row({kind:'turn',state:'completed',outcome:'failure'}).state,'failed')
+  assert.equal(row({kind:'tool-call',state:'failed',endedAs:'interrupted'}).state,'interrupted')
+  assert.equal(row({kind:'tool-call',state:'running',durationMs:7}).duration,null)
+  assert.equal(row({kind:'message',role:'assistant',completedAt:90}).duration,null)
+  assert.deepEqual(contextFact({used:{kind:'estimate',usage:{inputTokens:20,cacheCreationInputTokens:3,cacheReadInputTokens:4,outputTokens:88}}}),
+    {tokens:27,limit:null,estimate:true})
+  assert.equal(contextFact({used:{kind:'unknown'}}),null)
+  assert.equal(chart([{at:0},{at:null}]).timed,false)
+  assert.equal(chart([{at:0},{at:80}]).timed,true)
+})
+
+test('导入 v4 后以调用 ID 关联子调用，折叠时搜索仍然可用', () => {
+  const records = [
+    {type:'session',version:4},
+    {type:'turn/start',data:{turn:1}},
+    {type:'step/start',data:{step:1},time:100},
+    {type:'assistant/message',time:110,data:{step:1,message:{content:[{type:'tool-call',name:'run_code'}]},usage:{inputTokens:1}}},
+    {type:'tool/call',time:120,data:{name:'run_code',callId:'p',arguments:'{"code":"work()"}'}},
+    {type:'tool/ptc-dispatch-start',time:130,data:{name:'read',parentCallId:'p',subCallId:'c',arguments:{file_path:'missing.txt'}}},
+    {type:'tool/ptc-dispatch',time:150,data:{name:'read',parentCallId:'p',subCallId:'c',isError:true,content:[{type:'text',text:'error'}]}},
+    {type:'tool/result',time:170,data:{message:{source:{callId:'p'},isError:false,content:[{type:'text',text:'done'}]}}},
+    {type:'turn/end',data:{reason:{kind:'completed'}}}
+  ]
+  const x = parseDSH(records.map(x=>JSON.stringify(x)).join('\n'))
+  assert.equal(x.requests,1)
+  const d = organize(x.rows)
+  const [assistant, parent, child] = d.events
+  assert.equal(assistant.duration,10)
+  assert.equal(child.duration,20)
+  assert.equal(parent.duration,50)
+  assert.equal(parent.state,'done')
+  assert.equal(child.state,'failed')
+  assert.equal(child.parentId,parent.id)
+  assert.equal(x.details.get(parent.id).sourceText,'work()')
+  assert.equal(x.details.get(child.id).output,'error')
+  const folded = new Set([parent.id])
+  assert.equal(selectRows(d,'','all',new Set(),folded).list.length,3)
+  assert.equal(selectRows(d,'missing','bad',new Set([parent.turn]),folded).list.length,2)
+  assert.throws(()=>parseDSH('{"type":"session","version":5}'),/v4/)
+  assert.throws(()=>parseDSH('{"type":"session","version":4}\n{'),/line 2/)
+})

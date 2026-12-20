@@ -1,0 +1,52 @@
+{
+  "manifestVersion": 2,
+  "id": "agent-trajectory",
+  "name": "Trajectory",
+  "version": "0.2.0",
+  "description": "Review chats, tool calls and timing by turn in the Orca sidebar. Inspect failures, arguments, results and file changes, or open a DeepSeek Harness v4 log offline.",
+  "author": {
+    "name": "BruceCheung666",
+    "url": "https://github.com/BruceCheung666"
+  },
+  "repository": "https://github.com/BruceCheung666/orca-plugin-trajectory",
+  "homepage": "https://github.com/BruceCheung666/orca-plugin-trajectory#readme",
+  "license": "MIT",
+  "icon": "assets/icon.png",
+  "cover": {
+    "path": "assets/cover.webp",
+    "alt": "Trajectory shows a chat in the Orca sidebar with a failed tool call marked in red."
+  },
+  "screenshots": [
+    {
+      "path": "assets/timeline.webp",
+      "alt": "Two turns in a light sidebar and a failed test showing a $6 charge for shipping an empty cart.",
+      "caption": "Select a failed tool call on the timeline to see what went wrong."
+    },
+    {
+      "path": "assets/inspect.webp",
+      "alt": "The Issues filter and test command arguments beside a successful rerun in the dark offline preview.",
+      "caption": "Check the arguments and compare the result with a later run."
+    }
+  ],
+  "engines": {
+    "orca": ">=1.4.313"
+  },
+  "execution": "trusted-worker",
+  "pluginApi": 1,
+  "main": "src/worker.mjs",
+  "contributes": {
+    "panels": [
+      {
+        "id": "agent-trajectory",
+        "title": "Trajectory",
+        "icon": "activity",
+        "entry": "panel/index.html"
+      }
+    ]
+  },
+  "capabilities": [
+    {
+      "kind": "workspace:read"
+    }
+  ]
+}

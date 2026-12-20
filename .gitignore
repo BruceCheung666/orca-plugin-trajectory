@@ -1,0 +1,13 @@
+.orca/
+node_modules/
+.DS_Store
+.env
+.env.*
+*.db
+*.db-*
+*.sqlite*
+*.log
+*.zip
+*.ndjson
+*.jsonl
+!examples/session.v4.jsonl

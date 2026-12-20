@@ -1,0 +1,146 @@
+import { zstdDecompressSync } from 'node:zlib'
+import { resolveLocale } from '../locales/index.mjs'
+import { project } from './project.mjs'
+
+// Neither runtime is allowed to create a database, run migrations or acquire a writer transaction.
+async function open(file) {
+  if (process.versions.bun) {
+    const { Database } = await import('bun:sqlite')
+    return new Database(file, { readonly: true, create: false, strict: true })
+  }
+  const { DatabaseSync } = await import('node:sqlite')
+  return new DatabaseSync(file, { readOnly: true })
+}
+
+const PAGE = 120
+const sessionsSQL = `
+  SELECT c.session_id AS id, c.epoch, c.last_sequence AS version, c.last_activity_at AS updated,
+    substr(json_extract(r.record_json, '$.conversationName'), 1, 100) AS title,
+    substr(json_extract(r.record_json, '$.provider'), 1, 40) AS provider,
+    substr(json_extract(r.record_json, '$.options.model'), 1, 80) AS model,
+    max(c.context_boundary, coalesce((SELECT max(x.sequence) FROM journal_items x WHERE x.session_id = c.session_id
+      AND x.epoch = c.epoch AND x.hidden = 0 AND x.context_clear = 1), 0)) AS cleared
+  FROM journal_chat_state c JOIN agent_session_records r USING(session_id)
+  WHERE c.workspace_id = ? AND c.epoch IS NOT NULL AND c.last_sequence > 0
+    AND json_valid(r.record_json)
+    AND json_extract(r.record_json, '$.location.workspaceId') = c.workspace_id
+    AND json_extract(r.record_json, '$.location.executionHostId') = 'local'
+    AND NOT EXISTS (SELECT 1 FROM agent_session_store_meta m
+                    WHERE m.key = 'journal.forgotten-chat:' || c.session_id)
+    AND EXISTS (SELECT 1 FROM journal_items i
+       WHERE i.session_id = c.session_id AND i.epoch = c.epoch AND i.hidden = 0 AND i.root = 1
+       AND i.kind = 'message' AND i.message_role IN ('user', 'assistant') AND i.sequence > cleared)
+  ORDER BY c.last_activity_at DESC, c.session_id LIMIT 101`
+
+const visible = `session_id = ? AND epoch = ? AND hidden = 0 AND sequence > ?
+  AND (kind IN ('turn','tool-call','diff','status','question','approval')
+       OR (kind = 'message' AND message_role IN ('user','assistant','system','tool')))`
+const order = 'sequence DESC, sequence_index DESC, ordinal DESC'
+const cursor = '(sequence, sequence_index, ordinal) < (?, ?, ?)'
+const location = r => [r.sequence, r.sequence_index, r.ordinal]
+
+function hydrate(body, row) {
+  const value = body.kind === 'tool-call' ? body.output : body.kind === 'diff' ? body.patch : null
+  if (!value?.stored || typeof value.stored.truncated !== 'boolean') return
+  value.truncated = value.stored.truncated
+  if (!row.detail) return
+  const blob = row.output_blob
+  row.unavailable = true
+  if (!(blob instanceof Uint8Array) || blob[0] !== 1) return
+  try {
+    // Orca stores a version byte and one Zstandard-compressed JSON string.
+    const bytes = zstdDecompressSync(blob.subarray(1), { maxOutputLength: 12 * 1024 * 1024 + 2 })
+    if (value.stored.jsonBytes != null && bytes.length !== value.stored.jsonBytes) return
+    const text = JSON.parse(Buffer.from(bytes).toString('utf8'))
+    if (typeof text !== 'string') return
+    const n = Buffer.byteLength(text)
+    if (n > 2097152 || n > value.byteLength || (!value.truncated && n !== value.byteLength)) return
+    value.head = text
+    row.unavailable = false
+  } catch { /* Keep the preview and show the missing-output warning. */ }
+}
+
+function readItem(row, tail, selected, detail, t) {
+  let item
+  if (row.payload_json) {
+    try { item = JSON.parse(row.payload_json) } catch { /* Render an unreadable row in its own position. */ }
+  }
+  if (!item?.body) {
+    item = { observedAt: row.at, body: { kind: row.kind, role: row.message_role,
+      name: row.name, state: row.lifecycle_state, durationMs: row.duration } }
+    row.oversize = true
+  }
+  row.detail = detail
+  hydrate(item.body, row)
+  let suffix = ''
+  if (row.kind === 'message' && row.message_role === 'assistant' && tail) {
+    const cap = detail ? 33 : 1
+    const parts = tail.all(selected.id, selected.epoch, row.item_id, row.revision, cap)
+    suffix = parts.map(t => t.text).join('')
+    if (detail && (parts.length === cap || parts.some(t => t.clipped))) row.oversize = true
+  }
+  return project(item, row, detail, suffix, t)
+}
+
+function snapshot(db, workspace, input, detail) {
+  const sessions = db.prepare(sessionsSQL).all(workspace)
+  const limited = sessions.length > 100
+  if (limited) sessions.pop()
+  const selected = input.session ? sessions.find(s => s.id === input.session) : sessions[0]
+  if (!selected) return input.session || detail ? null : { sessions: [], rows: [], limited }
+  if (input.epoch && input.epoch !== selected.epoch) return null
+  // A replacement can reuse both the physical epoch and item IDs.
+  if (input.cleared != null && input.cleared !== selected.cleared) return null
+  const bind = [selected.id, selected.epoch, selected.cleared]
+  const before = input.before
+  const version = [selected.version, selected.cleared, ...(before ?? [])].join('/')
+  const header = { sessions, limited, session: selected.id, epoch: selected.epoch, version }
+  if (!detail && input.session && input.epoch && input.version === version) {
+    return { ...header, unchanged: true }
+  }
+
+  // Large payloads stay inside SQLite. Even a partial record retains its timing and position.
+  const blob = detail && db.prepare("SELECT 1 FROM pragma_table_info('journal_items') WHERE name='output_blob'").get()
+    ? 'CASE WHEN length(output_blob) <= 2097153 THEN output_blob END AS output_blob, ' : ''
+  const sql = `SELECT ${blob}item_id, sequence, sequence_index, ordinal, revision, root, kind, message_role,
+    turn_item_id, lifecycle_state,
+    CASE WHEN length(CAST(payload_json AS BLOB)) <= ? THEN payload_json END AS payload_json,
+    CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.observedAt') END AS at,
+    CASE WHEN json_valid(payload_json) THEN substr(json_extract(payload_json,'$.body.name'),1,160) END AS name,
+    CASE WHEN json_valid(payload_json) THEN json_extract(payload_json,'$.body.durationMs') END AS duration
+    FROM journal_items WHERE ${visible}`
+  const hasTail = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='journal_text_tail'").get()
+  const tail = hasTail ? db.prepare(`SELECT substr(text,1,8192) AS text, length(text) > 8192 AS clipped
+    FROM journal_text_tail WHERE session_id=? AND epoch=? AND item_id=? AND seq>? ORDER BY seq LIMIT ?`) : null
+  const { t } = resolveLocale(input.locale)
+  if (detail) {
+    const r = db.prepare(sql + ' AND item_id=?').get(2097152, ...bind, input.id)
+    return r ? readItem(r, tail, selected, true, t) : null
+  }
+  const page = db.prepare(sql + (before ? ' AND ' + cursor : '') + ' ORDER BY ' + order + ' LIMIT ?')
+    .all(131072, ...bind, ...(before ?? []), PAGE + 1)
+  const more = page.length > PAGE
+  if (more) page.pop()
+  const records = page.reverse()
+  const start = records[0] ? location(records[0]) : null
+  const earlier = start && more ? db.prepare(`SELECT count(*) AS n FROM journal_items
+    WHERE ${visible} AND kind='turn' AND root=1 AND ${cursor}`).get(...bind, ...start).n : 0
+  const rows = records.map(r => readItem(r, tail, selected, false, t))
+  let previous = null
+  if (earlier && rows[0]?.kind !== 'turn') {
+    const prior = db.prepare(sql + " AND kind='turn' AND root=1 AND " + cursor + " ORDER BY " + order + " LIMIT 1")
+      .get(131072, ...bind, ...start)
+    if (prior && rows.some(r => r.turn === prior.item_id)) previous = readItem(prior, tail, selected, false, t)
+  }
+  return { ...header, earlier, previous, rows, before: more ? start : null }
+}
+
+export async function readJournal(file, workspace, input = {}, detail = false) {
+  const db = await open(file)
+  try {
+    db.exec('PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA busy_timeout=250; BEGIN')
+    return snapshot(db, workspace, input, detail)
+  } finally {
+    db.close()
+  }
+}
